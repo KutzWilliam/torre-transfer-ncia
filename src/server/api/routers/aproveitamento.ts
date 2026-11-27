@@ -232,7 +232,7 @@ export const aproveitamentoRouter = createTRPCRouter({
             destino: z.string().optional(),
             tipoVeiculo: z.string().optional(),
             modalidade: z.enum(["TODAS", "CAMINHAO", "ONIBUS"]).optional().default("TODAS"),
-            tipoOperacao: z.enum(["TODAS", "TRANSFERENCIA", "COLETA_ENTREGA"]).optional().default("TODAS"),
+            tipoOperacao: z.enum(["TODAS", "TRANSFERENCIA", "COLETA_ENTREGA", "COLETA", "ENTREGA"]).optional().default("TODAS"),
             statusManifesto: z.string().optional(),
             tipoManifesto: z.string().optional(),
             statusOcupacao: z.enum(["TODAS", "CRITICA", "ATENCAO", "IDEAL"]).optional().default("TODAS"),
@@ -569,12 +569,34 @@ export const aproveitamentoRouter = createTRPCRouter({
                     r.tipo_veiculo_banco
                 );
 
-                const isTransferencia = (
+                const isColetaEntregaTipo = ["2", "3", "4"].includes(String(r.tipo_manifesto_id || ""));
+                const isTransferencia = !isColetaEntregaTipo && (
+                    r.tipo_manifesto_id === "1" ||
                     (Boolean(r.destino_aero) && r.destino_aero !== r.origem_aero) ||
                     (Boolean(r.destino_unidade) && r.destino_unidade !== r.origem_unidade)
                 );
-                const tipoOperacao: "TRANSFERENCIA" | "COLETA_ENTREGA" = isTransferencia ? "TRANSFERENCIA" : "COLETA_ENTREGA";
-                const tipoOperacaoDescricao = isTransferencia ? "Transferência" : "Coleta / Entrega";
+
+                const qtdEntregasDiretas = Number(r.total_minutas) || 0;
+                const qtdColetas = Number(colAgg?.total_coletas) || 0;
+                const temEntrega = !isTransferencia && qtdEntregasDiretas > 0;
+                const temColeta = !isTransferencia && (qtdColetas > 0 || qtdEntregasDiretas === 0);
+
+                let tipoOperacao: "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA";
+                let tipoOperacaoDescricao: string;
+
+                if (isTransferencia) {
+                    tipoOperacao = "TRANSFERENCIA";
+                    tipoOperacaoDescricao = "Transferência";
+                } else if (temColeta && temEntrega) {
+                    tipoOperacao = "COLETA_ENTREGA";
+                    tipoOperacaoDescricao = "Coleta e Entrega";
+                } else if (qtdColetas > 0) {
+                    tipoOperacao = "COLETA";
+                    tipoOperacaoDescricao = "Coleta";
+                } else {
+                    tipoOperacao = "ENTREGA";
+                    tipoOperacaoDescricao = "Entrega";
+                }
 
                 // Custo: Planilha ou Lançado no Brudam (Saneado contra duplicidade motorista+km, filiais internas EPC e outliers > R$ 10k)
                 const cMotRaw = Number(r.custo_motorista) || 0;
@@ -709,7 +731,12 @@ export const aproveitamentoRouter = createTRPCRouter({
             // 3. Aplicação dos filtros do usuário
             const viagensFiltradas = viagensProcessadas.filter((v) => {
                 if (input.modalidade && input.modalidade !== "TODAS" && v.modalidade !== input.modalidade) return false;
-                if (input.tipoOperacao && input.tipoOperacao !== "TODAS" && v.tipoOperacao !== input.tipoOperacao) return false;
+                if (input.tipoOperacao && input.tipoOperacao !== "TODAS") {
+                    if (input.tipoOperacao === "TRANSFERENCIA" && v.tipoOperacao !== "TRANSFERENCIA") return false;
+                    if (input.tipoOperacao === "COLETA_ENTREGA" && v.tipoOperacao === "TRANSFERENCIA") return false;
+                    if (input.tipoOperacao === "COLETA" && v.tipoOperacao !== "COLETA" && v.tipoOperacao !== "COLETA_ENTREGA") return false;
+                    if (input.tipoOperacao === "ENTREGA" && v.tipoOperacao !== "ENTREGA" && v.tipoOperacao !== "COLETA_ENTREGA") return false;
+                }
                 if (input.parceiro && v.parceiro.toLowerCase() !== input.parceiro.toLowerCase()) return false;
                 if (input.origem && v.origem.toLowerCase() !== input.origem.toLowerCase()) return false;
                 if (input.destino && v.destino.toLowerCase() !== input.destino.toLowerCase()) return false;
@@ -902,11 +929,15 @@ export const aproveitamentoRouter = createTRPCRouter({
                     qtdPrejuizo,
                     totalAnomaliasVolume,
                     totalTransferencias: viagensFiltradas.filter(v => v.tipoOperacao === "TRANSFERENCIA").length,
-                    totalColetasEntregas: viagensFiltradas.filter(v => v.tipoOperacao === "COLETA_ENTREGA").length,
+                    totalColetasEntregas: viagensFiltradas.filter(v => v.tipoOperacao !== "TRANSFERENCIA").length,
+                    totalColetas: viagensFiltradas.filter(v => v.tipoOperacao === "COLETA" || v.tipoOperacao === "COLETA_ENTREGA").length,
+                    totalEntregas: viagensFiltradas.filter(v => v.tipoOperacao === "ENTREGA" || v.tipoOperacao === "COLETA_ENTREGA").length,
                 },
                 contadoresGlobais: {
                     totalTransferencias: viagensProcessadas.filter(v => v.tipoOperacao === "TRANSFERENCIA").length,
-                    totalColetasEntregas: viagensProcessadas.filter(v => v.tipoOperacao === "COLETA_ENTREGA").length,
+                    totalColetasEntregas: viagensProcessadas.filter(v => v.tipoOperacao !== "TRANSFERENCIA").length,
+                    totalColetas: viagensProcessadas.filter(v => v.tipoOperacao === "COLETA" || v.tipoOperacao === "COLETA_ENTREGA").length,
+                    totalEntregas: viagensProcessadas.filter(v => v.tipoOperacao === "ENTREGA" || v.tipoOperacao === "COLETA_ENTREGA").length,
                 },
                 rankingParceiros,
                 rotasPiorOcupacao,

@@ -43,7 +43,7 @@ interface AuditoriaItem {
     viagemId: string | null;
     status: StatusItem;
     tipoManifesto: string;
-    tipoOperacao: "TRANSFERENCIA" | "COLETA_ENTREGA";
+    tipoOperacao: "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA";
     tipoOperacaoDescricao: string;
 }
 
@@ -90,7 +90,7 @@ export default function AuditoriaManifestoPage() {
     const [buscaUnidade, setBuscaUnidade] = useState("");
     const [filtroStatus, setFiltroStatus] = useState<"TODOS" | "ALERTA" | "OK">("TODOS");
     const [filtroTipo, setFiltroTipo] = useState<string>("TODOS");
-    const [filtroOperacao, setFiltroOperacao] = useState<"TODOS" | "TRANSFERENCIA" | "COLETA_ENTREGA">("TODOS");
+    const [filtroOperacao, setFiltroOperacao] = useState<"TODOS" | "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA">("TODOS");
 
     // ── Estados do Modal de Relatório Excel ──────────────────────────────────
     const [isModalExcelOpen, setIsModalExcelOpen] = useState(false);
@@ -121,7 +121,16 @@ export default function AuditoriaManifestoPage() {
             const matchUnidade = !buscaUnidade || item.unidade.toLowerCase().includes(buscaUnidade.toLowerCase());
             const matchStatus = filtroStatus === "TODOS" || item.status === filtroStatus;
             const matchTipo = filtroTipo === "TODOS" || item.tipoManifesto === filtroTipo;
-            const matchOperacao = filtroOperacao === "TODOS" || item.tipoOperacao === filtroOperacao;
+            const matchOperacao =
+                filtroOperacao === "TODOS"
+                    ? true
+                    : filtroOperacao === "TRANSFERENCIA"
+                        ? item.tipoOperacao === "TRANSFERENCIA"
+                        : filtroOperacao === "COLETA_ENTREGA"
+                            ? item.tipoOperacao !== "TRANSFERENCIA"
+                            : filtroOperacao === "COLETA"
+                                ? item.tipoOperacao === "COLETA" || item.tipoOperacao === "COLETA_ENTREGA"
+                                : item.tipoOperacao === "ENTREGA" || item.tipoOperacao === "COLETA_ENTREGA";
             return matchPlaca && matchUnidade && matchStatus && matchTipo && matchOperacao;
         });
     }, [data?.itens, buscaPlaca, buscaUnidade, filtroStatus, filtroTipo, filtroOperacao]);
@@ -385,13 +394,15 @@ export default function AuditoriaManifestoPage() {
                         </div>
                     </div>
 
-                    {/* Filtro Operação (Transferência vs Coleta/Entrega) */}
+                    {/* Filtro Operação (Transferência vs Coleta vs Entrega) */}
                     <div className="space-y-1.5">
                         <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Operação</p>
-                        <div className="flex bg-slate-100 p-1 rounded-lg border border-slate-200 gap-0.5">
+                        <div className="flex flex-wrap bg-slate-100 p-1 rounded-lg border border-slate-200 gap-0.5">
                             {([
                                 { key: "TODOS", label: `Todas (${data?.itens?.length ?? 0})`, icon: "🌐" },
                                 { key: "TRANSFERENCIA", label: `Transferência (${data?.totalTransferencias ?? 0})`, icon: "🔄" },
+                                { key: "COLETA", label: `Coleta (${data?.totalColetas ?? 0})`, icon: "📥" },
+                                { key: "ENTREGA", label: `Entrega (${data?.totalEntregas ?? 0})`, icon: "📤" },
                                 { key: "COLETA_ENTREGA", label: `Coleta / Entrega (${data?.totalColetasEntregas ?? 0})`, icon: "📦" },
                             ] as const).map(({ key, label, icon }) => (
                                 <button
@@ -628,9 +639,19 @@ export default function AuditoriaManifestoPage() {
                                                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
                                                             item.tipoOperacao === "TRANSFERENCIA"
                                                                 ? "bg-blue-50 text-blue-700 border border-blue-200"
-                                                                : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                                                : item.tipoOperacao === "COLETA"
+                                                                    ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                                                    : item.tipoOperacao === "ENTREGA"
+                                                                        ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                                                        : "bg-emerald-50 text-emerald-700 border border-emerald-200"
                                                         }`}>
-                                                            {item.tipoOperacao === "TRANSFERENCIA" ? "🔄 Transferência" : "📦 Coleta/Entrega"}
+                                                            {item.tipoOperacao === "TRANSFERENCIA"
+                                                                ? "🔄 Transferência"
+                                                                : item.tipoOperacao === "COLETA"
+                                                                    ? "📥 Coleta"
+                                                                    : item.tipoOperacao === "ENTREGA"
+                                                                        ? "📤 Entrega"
+                                                                        : "📦 Coleta e Entrega"}
                                                         </span>
                                                     </td>
 

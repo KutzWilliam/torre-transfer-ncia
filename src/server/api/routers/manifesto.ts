@@ -18,7 +18,7 @@ interface ManifestoComValorRow {
     tipo_manifesto: string | null;
     status_id: string | null;
     status_descricao: string | null;
-    tipo_operacao: "TRANSFERENCIA" | "COLETA_ENTREGA";
+    tipo_operacao: "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA";
 }
 
 // ─── Router ──────────────────────────────────────────────────────────────────
@@ -54,17 +54,29 @@ export const manifestoRouter = createTRPCRouter({
                     COALESCE(v.placa, t.ve_placa, '—')                        AS placa,
                     COALESCE(SUM(CAST(mn.total_nf_valor AS NUMERIC)), 0)      AS valor_total,
                     COALESCE(ao.aeroporto, u.fantasia)                        AS origem,
-                    COALESCE(ad.aeroporto, ud.fantasia, CASE WHEN (m.tipo = 4 OR m.transf_destino IS NULL OR m.transf_destino = '0') THEN 'Coleta / Entrega Local' ELSE 'Destino não inf.' END) AS destino,
+                    COALESCE(ad.aeroporto, ud.fantasia, CASE WHEN (m.tipo IN (2, 3, 4) OR m.transf_destino IS NULL OR m.transf_destino = '0') THEN 'Coleta / Entrega Local' ELSE 'Destino não inf.' END) AS destino,
                     mt.tipo                                                   AS tipo_manifesto,
                     m.status::text                                            AS status_id,
                     ms.descricao                                              AS status_descricao,
                     CASE 
-                        WHEN (ad.aeroporto IS NOT NULL AND ad.aeroporto != ao.aeroporto) 
+                        WHEN m.tipo IN (2, 3, 4) THEN
+                            CASE
+                                WHEN COUNT(*) FILTER (WHERE ml.tipo = 1) > 0 AND COUNT(*) FILTER (WHERE ml.tipo = 2) > 0 THEN 'COLETA_ENTREGA'
+                                WHEN COUNT(*) FILTER (WHERE ml.tipo = 2) > 0 THEN 'COLETA'
+                                ELSE 'ENTREGA'
+                            END
+                        WHEN m.tipo = 1
+                          OR (ad.aeroporto IS NOT NULL AND ad.aeroporto != ao.aeroporto) 
                           OR (ud.fantasia IS NOT NULL AND ud.fantasia != u.fantasia)
                           OR (m.transf_destino IS NOT NULL AND m.transf_destino != '0' AND m.transf_destino != m.transf_origem)
-                          OR (m.destino IS NOT NULL AND m.destino != '0' AND m.destino != m.base)
+                          OR (m.destino IS NOT NULL AND m.destino != 0 AND m.destino != m.base)
                         THEN 'TRANSFERENCIA'
-                        ELSE 'COLETA_ENTREGA'
+                        ELSE
+                            CASE
+                                WHEN COUNT(*) FILTER (WHERE ml.tipo = 1) > 0 AND COUNT(*) FILTER (WHERE ml.tipo = 2) > 0 THEN 'COLETA_ENTREGA'
+                                WHEN COUNT(*) FILTER (WHERE ml.tipo = 2) > 0 THEN 'COLETA'
+                                ELSE 'ENTREGA'
+                            END
                     END AS tipo_operacao
                 FROM manifesto m
                 LEFT JOIN unidades      u  ON u.id_unidade::text   = m.base::text
@@ -93,7 +105,7 @@ export const manifestoRouter = createTRPCRouter({
             const manifestos = manifestosQuery.rows;
 
             if (manifestos.length === 0) {
-                return { itens: [], totalManifestos: 0, comAlerta: 0, semAlerta: 0, totalTransferencias: 0, totalColetasEntregas: 0 };
+                return { itens: [], totalManifestos: 0, comAlerta: 0, semAlerta: 0, totalTransferencias: 0, totalColetasEntregas: 0, totalColetas: 0, totalEntregas: 0 };
             }
 
             // ── 1b. Métricas de minutas/volumes/bipagens (consultas em lote) ──
@@ -145,7 +157,7 @@ export const manifestoRouter = createTRPCRouter({
                 // Monta janela do dia usando a data da saída do manifesto
                 const dataParte = m.prev_saida_data; // já vem como "yyyy-MM-dd"
                 const inicioDia = new Date(dataParte + "T00:00:00");
-                const fimDia    = new Date(dataParte + "T23:59:59");
+                const fimDia = new Date(dataParte + "T23:59:59");
 
                 // Normaliza a placa: o manifesto usa traço (AXW-6H75) mas o sistema pode
                 // ter cadastrado sem traço (AXW6H75) — buscamos as duas variantes com OR.
@@ -166,7 +178,7 @@ export const manifestoRouter = createTRPCRouter({
                                 ],
                             },
                             prevInicioReal: { lte: fimDia },    // viagem iniciou antes ou no fim do dia do manifesto
-                            prevFimReal:    { gte: inicioDia }, // viagem termina após ou no início do dia do manifesto
+                            prevFimReal: { gte: inicioDia }, // viagem termina após ou no início do dia do manifesto
                         },
                         select: { id: true, rotaDescricao: true, prevInicioReal: true },
                     })
@@ -187,7 +199,7 @@ export const manifestoRouter = createTRPCRouter({
                     if (mDest && rota.includes(mDest)) score++;
                     if (mOrig && rota.startsWith(mOrig)) score += 2;
                     if (mDest && rota.endsWith(mDest)) score += 2;
-                    
+
                     let timeDiff = Infinity;
                     if (v.prevInicioReal) {
                         let diffPrev = Infinity;
@@ -206,7 +218,7 @@ export const manifestoRouter = createTRPCRouter({
                             mDateEfetiva.setHours(parseInt(h || "0", 10), parseInt(min || "0", 10), parseInt(s || "0", 10));
                             diffEfetiva = Math.abs(mDateEfetiva.getTime() - v.prevInicioReal.getTime());
                         }
-                        
+
                         timeDiff = Math.min(diffPrev, diffEfetiva);
                     }
 
@@ -227,27 +239,34 @@ export const manifestoRouter = createTRPCRouter({
                 const finalizado = STATUS_FINALIZADOS.has(m.status_id ?? "");
 
                 return {
-                    idManifesto:  parseInt(m.id_manifesto, 10),
+                    idManifesto: parseInt(m.id_manifesto, 10),
                     statusManifesto: m.status_descricao ?? "—",
                     finalizado,
-                    qtdMinutas:   mv ? parseInt(mv.qtd_minutas, 10) : 0,
+                    qtdMinutas: mv ? parseInt(mv.qtd_minutas, 10) : 0,
                     totalVolumes: mv ? parseInt(mv.total_volumes, 10) : 0,
                     volumesEmbarcados: bp ? parseInt(bp.embarcados, 10) : 0,
                     // Desembarque só é considerado se o manifesto estiver finalizado
                     volumesDesembarcados: finalizado ? (bp ? parseInt(bp.desembarcados, 10) : 0) : null,
                     prevSaidaData: dataParte,
                     prevSaidaHora: m.prev_saida_hora ?? null,
-                    unidade:   m.unidade ?? "—",
-                    placa:     m.placa   ?? "—",
-                    origem:    m.origem  ?? null,
-                    destino:   m.destino ?? null,
+                    unidade: m.unidade ?? "—",
+                    placa: m.placa ?? "—",
+                    origem: m.origem ?? null,
+                    destino: m.destino ?? null,
                     tipoManifesto: m.tipo_manifesto ?? "—",
-                    tipoOperacao: (m.tipo_operacao as "TRANSFERENCIA" | "COLETA_ENTREGA") || "TRANSFERENCIA",
-                    tipoOperacaoDescricao: m.tipo_operacao === "TRANSFERENCIA" ? "Transferência" : "Coleta / Entrega",
+                    tipoOperacao: (m.tipo_operacao as "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA") || "TRANSFERENCIA",
+                    tipoOperacaoDescricao:
+                        m.tipo_operacao === "TRANSFERENCIA"
+                            ? "Transferência"
+                            : m.tipo_operacao === "COLETA"
+                                ? "Coleta"
+                                : m.tipo_operacao === "ENTREGA"
+                                    ? "Entrega"
+                                    : "Coleta e Entrega",
                     valorTotal,
                     temViagem: !!melhorViagem,
-                    viagemId:  melhorViagem?.id ?? null,
-                    status:    (melhorViagem ? "OK" : "ALERTA") as "OK" | "ALERTA",
+                    viagemId: melhorViagem?.id ?? null,
+                    status: (melhorViagem ? "OK" : "ALERTA") as "OK" | "ALERTA",
                 };
             }));
 
@@ -261,7 +280,9 @@ export const manifestoRouter = createTRPCRouter({
             const comAlerta = resultados.filter(r => r.status === "ALERTA").length;
             const semAlerta = resultados.filter(r => r.status === "OK").length;
             const totalTransferencias = resultados.filter(r => r.tipoOperacao === "TRANSFERENCIA").length;
-            const totalColetasEntregas = resultados.filter(r => r.tipoOperacao === "COLETA_ENTREGA").length;
+            const totalColetasEntregas = resultados.filter(r => r.tipoOperacao !== "TRANSFERENCIA").length;
+            const totalColetas = resultados.filter(r => r.tipoOperacao === "COLETA" || r.tipoOperacao === "COLETA_ENTREGA").length;
+            const totalEntregas = resultados.filter(r => r.tipoOperacao === "ENTREGA" || r.tipoOperacao === "COLETA_ENTREGA").length;
 
             return {
                 itens: resultados,
@@ -270,6 +291,8 @@ export const manifestoRouter = createTRPCRouter({
                 semAlerta,
                 totalTransferencias,
                 totalColetasEntregas,
+                totalColetas,
+                totalEntregas,
             };
         }),
 
@@ -339,14 +362,14 @@ export const manifestoRouter = createTRPCRouter({
                 const placaSemTraco = placaOriginal.replace(/-/g, "").replace(/\s+/g, "");
                 const dataParte = row.prev_saida_data;
                 const inicioDia = new Date(dataParte + "T00:00:00");
-                const fimDia    = new Date(dataParte + "T23:59:59");
+                const fimDia = new Date(dataParte + "T23:59:59");
 
                 const viagens = placaSemTraco
                     ? await ctx.db.viagem.findMany({
                         where: {
                             veiculo: { OR: [{ placa: placaOriginal }, { placa: placaSemTraco }] },
                             prevInicioReal: { lte: fimDia },
-                            prevFimReal:    { gte: inicioDia },
+                            prevFimReal: { gte: inicioDia },
                         },
                         select: { id: true, status: true, rotaDescricao: true, prevInicioReal: true },
                     })
@@ -366,7 +389,7 @@ export const manifestoRouter = createTRPCRouter({
                     if (rDest && rota.includes(rDest)) score++;
                     if (rOrig && rota.startsWith(rOrig)) score += 2;
                     if (rDest && rota.endsWith(rDest)) score += 2;
-                    
+
                     let timeDiff = Infinity;
                     if (v.prevInicioReal) {
                         let diffPrev = Infinity;
@@ -385,7 +408,7 @@ export const manifestoRouter = createTRPCRouter({
                             mDateEfetiva.setHours(parseInt(h || "0", 10), parseInt(min || "0", 10), parseInt(s || "0", 10));
                             diffEfetiva = Math.abs(mDateEfetiva.getTime() - v.prevInicioReal.getTime());
                         }
-                        
+
                         timeDiff = Math.min(diffPrev, diffEfetiva);
                     }
 
@@ -415,9 +438,9 @@ export const manifestoRouter = createTRPCRouter({
                 }
                 const u = mapa.get(r.idAero)!;
                 u.total++;
-                if (!r.viagem)                          u.semViagem++;
+                if (!r.viagem) u.semViagem++;
                 else if (r.viagem.status === "FINALIZADA") u.chegaram++;
-                else                                    u.chegando++;
+                else u.chegando++;
             }
 
             return Array.from(mapa.values())
@@ -468,14 +491,14 @@ export const manifestoRouter = createTRPCRouter({
                 const placaSemTraco = placaOriginal.replace(/-/g, "").replace(/\s+/g, "");
                 const dataParte = row.prev_saida_data;
                 const inicioDia = new Date(dataParte + "T00:00:00");
-                const fimDia    = new Date(dataParte + "T23:59:59");
+                const fimDia = new Date(dataParte + "T23:59:59");
 
                 const viagens = placaSemTraco
                     ? await ctx.db.viagem.findMany({
                         where: {
                             veiculo: { OR: [{ placa: placaOriginal }, { placa: placaSemTraco }] },
                             prevInicioReal: { lte: fimDia },
-                            prevFimReal:    { gte: inicioDia },
+                            prevFimReal: { gte: inicioDia },
                         },
                         select: { id: true, status: true, dataFimEfetivo: true, rotaDescricao: true, prevInicioReal: true },
                     })
@@ -495,7 +518,7 @@ export const manifestoRouter = createTRPCRouter({
                     if (rDest && rota.includes(rDest)) score++;
                     if (rOrig && rota.startsWith(rOrig)) score += 2;
                     if (rDest && rota.endsWith(rDest)) score += 2;
-                    
+
                     let timeDiff = Infinity;
                     if (v.prevInicioReal) {
                         let diffPrev = Infinity;
@@ -514,7 +537,7 @@ export const manifestoRouter = createTRPCRouter({
                             mDateEfetiva.setHours(parseInt(h || "0", 10), parseInt(min || "0", 10), parseInt(s || "0", 10));
                             diffEfetiva = Math.abs(mDateEfetiva.getTime() - v.prevInicioReal.getTime());
                         }
-                        
+
                         timeDiff = Math.min(diffPrev, diffEfetiva);
                     }
 
@@ -531,10 +554,10 @@ export const manifestoRouter = createTRPCRouter({
 
                 return {
                     idManifesto: parseInt(row.id_manifesto, 10),
-                    placa:       placaOriginal,
-                    origem:      row.origem ?? "—",
-                    viagem:      melhorViagem ? { id: melhorViagem.id, status: melhorViagem.status, dataFimEfetivo: melhorViagem.dataFimEfetivo } : null,
-                    chegou:      melhorViagem?.status === "FINALIZADA",
+                    placa: placaOriginal,
+                    origem: row.origem ?? "—",
+                    viagem: melhorViagem ? { id: melhorViagem.id, status: melhorViagem.status, dataFimEfetivo: melhorViagem.dataFimEfetivo } : null,
+                    chegou: melhorViagem?.status === "FINALIZADA",
                 };
             }));
 
@@ -555,14 +578,14 @@ export const manifestoRouter = createTRPCRouter({
         .input(z.object({ idManifesto: z.number(), idAero: z.string() }))
         .query(async ({ input }) => {
             const result = await telemetriaDb.query<{
-                id_minuta:            string;
-                cliente_remetente:    string | null;
+                id_minuta: string;
+                cliente_remetente: string | null;
                 cliente_destinatario: string | null;
-                prev_entrega:         string | null;
-                total_volumes:        string | null;
-                unidade_origem:       string | null;
-                unidade_destino:      string | null;
-                id_aero_destino:      string | null;
+                prev_entrega: string | null;
+                total_volumes: string | null;
+                unidade_origem: string | null;
+                unidade_destino: string | null;
+                id_aero_destino: string | null;
             }>(`
                 SELECT
                     mn.id_minuta::text                                  AS id_minuta,
@@ -587,14 +610,14 @@ export const manifestoRouter = createTRPCRouter({
             `, [input.idManifesto.toString(), input.idAero]);
 
             return result.rows.map(row => ({
-                idMinuta:            parseInt(row.id_minuta, 10),
-                clienteRemetente:    row.cliente_remetente    ?? "—",
+                idMinuta: parseInt(row.id_minuta, 10),
+                clienteRemetente: row.cliente_remetente ?? "—",
                 clienteDestinatario: row.cliente_destinatario ?? "—",
-                prevEntrega:         row.prev_entrega         ?? null,
-                totalVolumes:        row.total_volumes ? parseInt(row.total_volumes, 10) : null,
-                unidadeOrigem:       row.unidade_origem  ?? "—",
-                unidadeDestino:      row.unidade_destino ?? "—",
-                isDestinoFinal:      row.id_aero_destino === input.idAero,
+                prevEntrega: row.prev_entrega ?? null,
+                totalVolumes: row.total_volumes ? parseInt(row.total_volumes, 10) : null,
+                unidadeOrigem: row.unidade_origem ?? "—",
+                unidadeDestino: row.unidade_destino ?? "—",
+                isDestinoFinal: row.id_aero_destino === input.idAero,
             }));
         }),
 });
