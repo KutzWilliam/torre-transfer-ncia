@@ -26,9 +26,88 @@ export interface FornecedorResumo {
     custoTotalContratado: number;
 }
 
+export interface CadastroFrotaVeiculo {
+    placa: string;
+    perfilFrota: string;
+    tipoVeiculo: "TRUCK" | "CAVALO MECANICO" | "VUC / 3/4";
+    capacidadeKg: number;
+    capacidadeM3: number;
+}
+
 // Cache em memória
 let rotasContratuaisCache: RotaContratual[] | null = null;
 let ultimaLeituraTimestamp = 0;
+
+let cadastroFrotaCache: Map<string, CadastroFrotaVeiculo> | null = null;
+let ultimaLeituraFrotaTimestamp = 0;
+
+export function normalizarPlaca(placa: string | null | undefined): string {
+    if (!placa) return "";
+    return placa.replace(/[^A-Za-z0-9]/g, "").toUpperCase().trim();
+}
+
+/**
+ * Carrega e interpreta a aba "BASE GERAL" da planilha "Cadastro Frota.xlsx"
+ * com a volumetria e capacidade atualizada dos veículos de Coleta / Entrega.
+ */
+export function obterCadastroFrota(): Map<string, CadastroFrotaVeiculo> {
+    const agora = Date.now();
+    if (cadastroFrotaCache && agora - ultimaLeituraFrotaTimestamp < 5 * 60 * 1000) {
+        return cadastroFrotaCache;
+    }
+
+    const mapa = new Map<string, CadastroFrotaVeiculo>();
+    const caminhoArquivo = path.resolve("Cadastro Frota.xlsx");
+    if (!fs.existsSync(caminhoArquivo)) {
+        console.warn("[CAPACIDADE] Planilha Cadastro Frota.xlsx não encontrada em:", caminhoArquivo);
+        return mapa;
+    }
+
+    try {
+        const fileBuffer = fs.readFileSync(caminhoArquivo);
+        const wb = xlsx.read(fileBuffer, { type: "buffer" });
+        const sheetName = wb.SheetNames.find(s => normalizarTexto(s).includes("BASE GERAL")) || wb.SheetNames[0];
+        if (!sheetName) return mapa;
+        const ws = wb.Sheets[sheetName];
+        if (!ws) return mapa;
+
+        const rows = xlsx.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: null });
+        for (const r of rows) {
+            const placaLimpa = normalizarPlaca(String(r["PLACA"] ?? r["Placa"] ?? ""));
+            if (!placaLimpa || placaLimpa.length < 5) continue;
+
+            const perfilRaw = normalizarTexto(String(r["PERFIL FROTA"] ?? r["Categoria"] ?? ""));
+            const capKgRaw = Number(r["CAP.KG.TON."] ?? r["Peso bruto"] ?? 0);
+            const capM3Raw = Number(r["M³"] ?? 0);
+
+            if (!(capKgRaw > 0) && !(capM3Raw > 0)) continue;
+
+            let tipoVeiculo: "TRUCK" | "CAVALO MECANICO" | "VUC / 3/4" = "VUC / 3/4";
+            if (perfilRaw.includes("CAVALO") || perfilRaw.includes("CARRETA")) {
+                tipoVeiculo = "CAVALO MECANICO";
+            } else if (perfilRaw.includes("TRUCK") || perfilRaw.includes("TOCO") || capKgRaw >= 6000) {
+                tipoVeiculo = "TRUCK";
+            } else {
+                tipoVeiculo = "VUC / 3/4";
+            }
+
+            mapa.set(placaLimpa, {
+                placa: placaLimpa,
+                perfilFrota: perfilRaw,
+                tipoVeiculo,
+                capacidadeKg: capKgRaw > 0 ? Math.round(capKgRaw) : 0,
+                capacidadeM3: capM3Raw > 0 ? Number(capM3Raw.toFixed(2)) : 0,
+            });
+        }
+
+        cadastroFrotaCache = mapa;
+        ultimaLeituraFrotaTimestamp = agora;
+        return mapa;
+    } catch (err) {
+        console.error("[CAPACIDADE] Erro ao carregar Cadastro Frota.xlsx:", err);
+        return mapa;
+    }
+}
 
 function normalizarTexto(txt: string): string {
     return txt

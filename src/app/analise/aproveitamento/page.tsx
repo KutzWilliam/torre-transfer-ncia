@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, Fragment } from "react";
+import { useState, useMemo, useEffect, useRef, Fragment } from "react";
 import { api } from "@/trpc/react";
 import Link from "next/link";
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth } from "date-fns";
@@ -10,9 +10,131 @@ import { TruckLoader } from "@/components/TruckLoader";
 import { getBrudamManifestoUrl, getBrudamMinutaUrl } from "@/utils/brudam";
 
 type PeriodoFiltro = "HOJE" | "SEMANA" | "MES" | "DIA_CUSTOM" | "MES_CUSTOM";
-type NivelOcupacaoFiltro = "TODAS" | "CRITICA" | "ATENCAO" | "IDEAL";
-type MargemFiltro = "TODAS" | "LUCRO" | "PREJUIZO";
+type NivelOcupacaoItem = "CRITICA" | "ATENCAO" | "IDEAL";
+type MargemItem = "LUCRO" | "PREJUIZO";
+type TipoOperacaoItem = "TRANSFERENCIA" | "COLETA" | "ENTREGA" | "COLETA_ENTREGA";
 type CampoBuscaFiltro = "TODOS" | "PLACA" | "MANIFESTO" | "PARCEIRO" | "REMETENTE" | "DESTINATARIO";
+
+function MultiSelectDropdown({
+    label,
+    placeholder,
+    options,
+    selected,
+    onChange,
+    minWidth = "min-w-[165px]",
+}: {
+    label: string;
+    placeholder: string;
+    options: { value: string; label: string }[];
+    selected: string[];
+    onChange: (vals: string[]) => void;
+    minWidth?: string;
+}) {
+    const [open, setOpen] = useState(false);
+    const ref = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!open) return;
+        const handler = (e: MouseEvent) => {
+            if (ref.current && !ref.current.contains(e.target as Node)) {
+                setOpen(false);
+            }
+        };
+        document.addEventListener("mousedown", handler);
+        return () => document.removeEventListener("mousedown", handler);
+    }, [open]);
+
+    const toggleOption = (val: string) => {
+        if (selected.includes(val)) {
+            onChange(selected.filter((x) => x !== val));
+        } else {
+            onChange([...selected, val]);
+        }
+    };
+
+    const displayText = useMemo(() => {
+        if (selected.length === 0) return placeholder;
+        if (selected.length === 1) {
+            return options.find((o) => o.value === selected[0])?.label ?? selected[0];
+        }
+        return `${selected.length} selecionados`;
+    }, [selected, options, placeholder]);
+
+    return (
+        <div className={`space-y-1.5 relative ${minWidth}`} ref={ref}>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">{label}</p>
+            <button
+                type="button"
+                onClick={() => setOpen((o) => !o)}
+                className={`w-full text-sm bg-white border rounded-lg px-3 py-1.5 text-left flex items-center justify-between gap-2 focus:outline-none focus:ring-2 focus:ring-orange-400 transition-colors ${
+                    selected.length > 0 ? "border-orange-300 bg-orange-50/40 text-orange-900 font-semibold" : "border-slate-200 text-slate-700"
+                }`}
+            >
+                <span className="truncate max-w-[200px]">{displayText}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                    {selected.length > 0 && (
+                        <span
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onChange([]);
+                            }}
+                            title="Limpar seleção"
+                            className="text-[10px] px-1.5 py-0.2 rounded-full bg-orange-200/80 hover:bg-orange-300 text-orange-900 font-extrabold cursor-pointer"
+                        >
+                            ✕
+                        </span>
+                    )}
+                    <span className="text-[10px] text-slate-400">▼</span>
+                </div>
+            </button>
+            {open && (
+                <div className="absolute left-0 top-full mt-1 z-50 bg-white border border-slate-200 rounded-xl shadow-xl min-w-[230px] max-w-[320px] max-h-64 overflow-y-auto p-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100 mb-1">
+                        <button
+                            type="button"
+                            onClick={() => onChange([])}
+                            className="text-[11px] font-bold text-orange-600 hover:underline"
+                        >
+                            Todos (Limpar)
+                        </button>
+                        {options.length > 1 && (
+                            <button
+                                type="button"
+                                onClick={() => onChange(options.map((o) => o.value))}
+                                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:underline"
+                            >
+                                Marcar todos
+                            </button>
+                        )}
+                    </div>
+                    {options.length === 0 ? (
+                        <p className="text-xs text-slate-400 px-2 py-2 text-center">Nenhuma opção disponível</p>
+                    ) : (
+                        options.map((opt) => {
+                            const checked = selected.includes(opt.value);
+                            return (
+                                <label
+                                    key={opt.value}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                                        checked ? "bg-orange-50 text-orange-900 font-bold" : "text-slate-700 hover:bg-slate-50"
+                                    }`}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => toggleOption(opt.value)}
+                                        className="rounded border-slate-300 text-orange-600 focus:ring-orange-500 h-3.5 w-3.5"
+                                    />
+                                    <span className="truncate">{opt.label}</span>
+                                </label>
+                            );
+                        })
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
 
 function fmtMoeda(val: number): string {
     return val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -86,22 +208,57 @@ function renderBadgeTipoVeiculo(tipo: string) {
 export default function AproveitamentoFrotaPage() {
     const hoje = new Date();
     const [periodo, setPeriodo] = useState<PeriodoFiltro>("SEMANA");
-    const [diaCustom, setDiaCustom] = useState(format(hoje, "yyyy-MM-dd"));
-    const [mesCustom, setMesCustom] = useState(format(hoje, "yyyy-MM"));
+    const [diaCustomInput, setDiaCustomInput] = useState(format(hoje, "yyyy-MM-dd"));
+    const [diasSelecionados, setDiasSelecionados] = useState<string[]>([format(hoje, "yyyy-MM-dd")]);
+    const [mesCustomInput, setMesCustomInput] = useState(format(hoje, "yyyy-MM"));
+    const [mesesSelecionados, setMesesSelecionados] = useState<string[]>([format(hoje, "yyyy-MM")]);
 
-    const [parceiroFiltro, setParceiroFiltro] = useState<string>("");
+    const [parceirosFiltro, setParceirosFiltro] = useState<string[]>([]);
     const [origemFiltro, setOrigemFiltro] = useState<string>("");
     const [destinoFiltro, setDestinoFiltro] = useState<string>("");
-    const [tipoVeiculoFiltro, setTipoVeiculoFiltro] = useState<string>("");
+    const [tiposVeiculoFiltro, setTiposVeiculoFiltro] = useState<string[]>([]);
     const [modalidadeFiltro, setModalidadeFiltro] = useState<"TODAS" | "CAMINHAO" | "ONIBUS">("TODAS");
-    const [tipoOperacaoFiltro, setTipoOperacaoFiltro] = useState<"TODAS" | "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA">("TODAS");
-    const [statusManifestoFiltro, setStatusManifestoFiltro] = useState<string>("");
-    const [tipoManifestoFiltro, setTipoManifestoFiltro] = useState<string>("");
-    const [ocupacaoFiltro, setOcupacaoFiltro] = useState<NivelOcupacaoFiltro>("TODAS");
-    const [margemFiltro, setMargemFiltro] = useState<MargemFiltro>("TODAS");
+    const [tiposOperacaoFiltro, setTiposOperacaoFiltro] = useState<TipoOperacaoItem[]>([]);
+    const [filtroMinutaOperacao, setFiltroMinutaOperacao] = useState<("COLETA" | "ENTREGA")[]>([]);
+    const [statusManifestosFiltro, setStatusManifestosFiltro] = useState<string[]>([]);
+    const [tiposManifestoFiltro, setTiposManifestoFiltro] = useState<string[]>([]);
+    const [ocupacoesFiltro, setOcupacoesFiltro] = useState<NivelOcupacaoItem[]>([]);
+    const [margensFiltro, setMargensFiltro] = useState<MargemItem[]>([]);
     const [campoBusca, setCampoBusca] = useState<CampoBuscaFiltro>("TODOS");
     const [searchInput, setSearchInput] = useState("");
     const [searchQuery, setSearchQuery] = useState("");
+
+    const temOperacaoColetaOuEntregaSelecionada = useMemo(() => {
+        return tiposOperacaoFiltro.some(
+            (op) => op === "COLETA" || op === "ENTREGA" || op === "COLETA_ENTREGA"
+        );
+    }, [tiposOperacaoFiltro]);
+
+    const toggleFiltroMinutaOperacao = (tipo: "COLETA" | "ENTREGA") => {
+        setFiltroMinutaOperacao((prev) =>
+            prev.includes(tipo) ? prev.filter((item) => item !== tipo) : [...prev, tipo]
+        );
+    };
+
+    const isSomenteColetaAtivo = useMemo(() => {
+        if (temOperacaoColetaOuEntregaSelecionada && filtroMinutaOperacao.length === 1 && filtroMinutaOperacao[0] === "COLETA") {
+            return true;
+        }
+        if (tiposOperacaoFiltro.length === 0) return false;
+        const temColeta = tiposOperacaoFiltro.includes("COLETA");
+        const temOutros = tiposOperacaoFiltro.some((op) => op !== "COLETA");
+        return temColeta && !temOutros && filtroMinutaOperacao.length === 0;
+    }, [tiposOperacaoFiltro, temOperacaoColetaOuEntregaSelecionada, filtroMinutaOperacao]);
+
+    const isSomenteEntregaAtivo = useMemo(() => {
+        if (temOperacaoColetaOuEntregaSelecionada && filtroMinutaOperacao.length === 1 && filtroMinutaOperacao[0] === "ENTREGA") {
+            return true;
+        }
+        if (tiposOperacaoFiltro.length === 0) return false;
+        const temEntrega = tiposOperacaoFiltro.includes("ENTREGA");
+        const temOutros = tiposOperacaoFiltro.some((op) => op !== "ENTREGA");
+        return temEntrega && !temOutros && filtroMinutaOperacao.length === 0;
+    }, [tiposOperacaoFiltro, temOperacaoColetaOuEntregaSelecionada, filtroMinutaOperacao]);
 
     // Debounce na busca para evitar refetch a cada caractere digitado
     useEffect(() => {
@@ -115,50 +272,71 @@ export default function AproveitamentoFrotaPage() {
     const [manifestoModalId, setManifestoModalId] = useState<string | null>(null);
     const [manifestoSelecionado, setManifestoSelecionado] = useState<any>(null);
     const [buscaMinutaModal, setBuscaMinutaModal] = useState("");
+    const [operacaoMinutaModalFiltro, setOperacaoMinutaModalFiltro] = useState<"TODAS" | "COLETA" | "ENTREGA">("TODAS");
 
     // Ordenação da tabela
     const [ordenacao, setOrdenacao] = useState<"data" | "menorOcupacao" | "maiorPrejuizo" | "maiorCarga">("data");
 
     // Intervalo de datas
-    const { dataInicio, dataFim } = useMemo(() => {
+    const { dataInicio, dataFim, datasEspecificas, mesesEspecificos } = useMemo(() => {
         switch (periodo) {
             case "HOJE":
-                return { dataInicio: format(hoje, "yyyy-MM-dd"), dataFim: format(hoje, "yyyy-MM-dd") };
+                return { dataInicio: format(hoje, "yyyy-MM-dd"), dataFim: format(hoje, "yyyy-MM-dd"), datasEspecificas: undefined, mesesEspecificos: undefined };
             case "SEMANA": {
                 const s = startOfWeek(hoje, { weekStartsOn: 1 });
                 const e = endOfWeek(hoje, { weekStartsOn: 1 });
-                return { dataInicio: format(s, "yyyy-MM-dd"), dataFim: format(e, "yyyy-MM-dd") };
+                return { dataInicio: format(s, "yyyy-MM-dd"), dataFim: format(e, "yyyy-MM-dd"), datasEspecificas: undefined, mesesEspecificos: undefined };
             }
             case "MES": {
                 const s = startOfMonth(hoje);
                 const e = endOfMonth(hoje);
-                return { dataInicio: format(s, "yyyy-MM-dd"), dataFim: format(e, "yyyy-MM-dd") };
+                return { dataInicio: format(s, "yyyy-MM-dd"), dataFim: format(e, "yyyy-MM-dd"), datasEspecificas: undefined, mesesEspecificos: undefined };
             }
-            case "DIA_CUSTOM":
-                return { dataInicio: diaCustom, dataFim: diaCustom };
+            case "DIA_CUSTOM": {
+                const lista = diasSelecionados.length > 0 ? [...diasSelecionados].sort() : [diaCustomInput];
+                return {
+                    dataInicio: lista[0]!,
+                    dataFim: lista[lista.length - 1]!,
+                    datasEspecificas: lista,
+                    mesesEspecificos: undefined,
+                };
+            }
             case "MES_CUSTOM": {
-                const base = new Date(mesCustom + "-01T12:00:00");
-                const s = startOfMonth(base);
-                const e = endOfMonth(base);
-                return { dataInicio: format(s, "yyyy-MM-dd"), dataFim: format(e, "yyyy-MM-dd") };
+                const lista = mesesSelecionados.length > 0 ? [...mesesSelecionados].sort() : [mesCustomInput];
+                const baseFirst = new Date(lista[0]! + "-01T12:00:00");
+                const baseLast = new Date(lista[lista.length - 1]! + "-01T12:00:00");
+                const s = startOfMonth(baseFirst);
+                const e = endOfMonth(baseLast);
+                return {
+                    dataInicio: format(s, "yyyy-MM-dd"),
+                    dataFim: format(e, "yyyy-MM-dd"),
+                    datasEspecificas: undefined,
+                    mesesEspecificos: lista,
+                };
             }
         }
-    }, [periodo, diaCustom, mesCustom]);
+    }, [periodo, diaCustomInput, diasSelecionados, mesCustomInput, mesesSelecionados]);
 
     const { data, isLoading, isFetching } = api.aproveitamento.obterAnaliseAproveitamento.useQuery(
         {
             dataInicio,
             dataFim,
-            parceiro: parceiroFiltro || undefined,
+            datasEspecificas,
+            mesesEspecificos,
+            parceiros: parceirosFiltro.length > 0 ? parceirosFiltro : undefined,
             origem: origemFiltro || undefined,
             destino: destinoFiltro || undefined,
-            tipoVeiculo: tipoVeiculoFiltro || undefined,
+            tiposVeiculo: tiposVeiculoFiltro.length > 0 ? tiposVeiculoFiltro : undefined,
             modalidade: modalidadeFiltro,
-            tipoOperacao: tipoOperacaoFiltro,
-            statusManifesto: statusManifestoFiltro || undefined,
-            tipoManifesto: tipoManifestoFiltro || undefined,
-            statusOcupacao: ocupacaoFiltro,
-            statusMargem: margemFiltro,
+            tiposOperacao: tiposOperacaoFiltro.length > 0 ? tiposOperacaoFiltro : undefined,
+            filtroMinutaOperacao:
+                temOperacaoColetaOuEntregaSelecionada && filtroMinutaOperacao.length > 0
+                    ? filtroMinutaOperacao
+                    : undefined,
+            statusManifestos: statusManifestosFiltro.length > 0 ? statusManifestosFiltro : undefined,
+            tiposManifesto: tiposManifestoFiltro.length > 0 ? tiposManifestoFiltro : undefined,
+            statusOcupacoes: ocupacoesFiltro.length > 0 ? ocupacoesFiltro : undefined,
+            statusMargens: margensFiltro.length > 0 ? margensFiltro : undefined,
             search: searchQuery || undefined,
             searchField: campoBusca,
         },
@@ -175,18 +353,30 @@ export default function AproveitamentoFrotaPage() {
         { enabled: !!manifestoModalId }
     );
 
-    // Minutas do modal filtradas por nº da minuta, remetente ou destinatário
+    // Minutas do modal filtradas por nº da minuta, remetente, destinatário e tipo de operação (Coleta vs Entrega)
     const minutasModalFiltradas = useMemo(() => {
         if (!minutasManifesto) return [];
         const q = buscaMinutaModal.toLowerCase().trim().replace(/^#/, "");
-        if (!q) return minutasManifesto;
         return minutasManifesto.filter((m) => {
+            if (operacaoMinutaModalFiltro !== "TODAS" && m.operacaoMinuta !== operacaoMinutaModalFiltro) {
+                return false;
+            }
+            if (!q) return true;
             const matchMinuta = m.idMinuta.toLowerCase().includes(q) || (m.cteNumero && m.cteNumero.toLowerCase().includes(q)) || (m.idColeta && m.idColeta.toLowerCase().includes(q));
             const matchRemetente = (m.clienteRemetente && m.clienteRemetente.toLowerCase().includes(q)) || (m.remetenteColeta && m.remetenteColeta.toLowerCase().includes(q));
             const matchDestinatario = m.clienteDestinatario && m.clienteDestinatario.toLowerCase().includes(q);
             return Boolean(matchMinuta || matchRemetente || matchDestinatario);
         });
-    }, [minutasManifesto, buscaMinutaModal]);
+    }, [minutasManifesto, buscaMinutaModal, operacaoMinutaModalFiltro]);
+
+    const contadoresMinutasModal = useMemo(() => {
+        if (!minutasManifesto) return { total: 0, coletas: 0, entregas: 0 };
+        return {
+            total: minutasManifesto.length,
+            coletas: minutasManifesto.filter((m) => m.operacaoMinuta === "COLETA").length,
+            entregas: minutasManifesto.filter((m) => m.operacaoMinuta === "ENTREGA").length,
+        };
+    }, [minutasManifesto]);
 
     // Viagens ordenadas
     const viagensOrdenadas = useMemo(() => {
@@ -304,8 +494,12 @@ export default function AproveitamentoFrotaPage() {
         HOJE: "Hoje",
         SEMANA: "Esta Semana",
         MES: "Este Mês",
-        DIA_CUSTOM: format(new Date(diaCustom + "T12:00:00"), "dd/MM/yyyy"),
-        MES_CUSTOM: format(new Date(mesCustom + "-01"), "MMMM yyyy", { locale: ptBR }),
+        DIA_CUSTOM: diasSelecionados.length > 0
+            ? diasSelecionados.map((d) => format(new Date(d + "T12:00:00"), "dd/MM/yyyy")).join(", ")
+            : format(new Date(diaCustomInput + "T12:00:00"), "dd/MM/yyyy"),
+        MES_CUSTOM: mesesSelecionados.length > 0
+            ? mesesSelecionados.map((m) => format(new Date(m + "-01T12:00:00"), "MMM/yyyy", { locale: ptBR })).join(", ")
+            : format(new Date(mesCustomInput + "-01T12:00:00"), "MMMM yyyy", { locale: ptBR }),
     }[periodo];
 
     return (
@@ -379,42 +573,93 @@ export default function AproveitamentoFrotaPage() {
 
                     {periodo === "DIA_CUSTOM" && (
                         <div className="space-y-1.5">
-                            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Dia</p>
-                            <input
-                                type="date"
-                                value={diaCustom}
-                                onChange={(e) => setDiaCustom(e.target.value)}
-                                className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-400"
-                            />
+                            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Dias ({diasSelecionados.length})</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                    type="date"
+                                    value={diaCustomInput}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDiaCustomInput(val);
+                                        if (val && !diasSelecionados.includes(val)) {
+                                            setDiasSelecionados((prev) => [...prev, val].sort());
+                                        }
+                                    }}
+                                    className="text-sm border border-slate-200 rounded-lg px-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-orange-400"
+                                />
+                                <div className="flex flex-wrap items-center gap-1 max-w-md">
+                                    {diasSelecionados.map((d) => (
+                                        <span
+                                            key={d}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold bg-orange-50 text-orange-800 border border-orange-200"
+                                        >
+                                            {format(new Date(d + "T12:00:00"), "dd/MM/yyyy")}
+                                            {diasSelecionados.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setDiasSelecionados((prev) => prev.filter((x) => x !== d))}
+                                                    className="text-orange-600 hover:text-orange-950 font-black ml-0.5"
+                                                    title="Remover dia"
+                                                >
+                                                    ✕
+                                                </button>
+                                            )}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     )}
 
                     {periodo === "MES_CUSTOM" && (
                         <div className="space-y-1.5">
-                            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Mês</p>
-                            <input
-                                type="month"
-                                value={mesCustom}
-                                onChange={(e) => setMesCustom(e.target.value)}
-                                className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-orange-400"
-                            />
+                            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Meses ({mesesSelecionados.length})</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                    type="month"
+                                    value={mesCustomInput}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setMesCustomInput(val);
+                                        if (val && !mesesSelecionados.includes(val)) {
+                                            setMesesSelecionados((prev) => [...prev, val].sort());
+                                        }
+                                    }}
+                                    className="text-sm border border-slate-200 rounded-lg px-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-orange-400"
+                                />
+                                <div className="flex flex-wrap items-center gap-1 max-w-md">
+                                    {mesesSelecionados.map((m) => (
+                                        <span
+                                            key={m}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold bg-orange-50 text-orange-800 border border-orange-200 capitalize"
+                                        >
+                                            {format(new Date(m + "-01T12:00:00"), "MMM/yyyy", { locale: ptBR })}
+                                            {mesesSelecionados.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setMesesSelecionados((prev) => prev.filter((x) => x !== m))}
+                                                    className="text-orange-600 hover:text-orange-950 font-black ml-0.5"
+                                                    title="Remover mês"
+                                                >
+                                                    ✕
+                                                </button>
+                                            )}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     )}
 
-                    {/* Filtro Parceiro */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Parceiro</p>
-                        <select
-                            value={parceiroFiltro}
-                            onChange={(e) => setParceiroFiltro(e.target.value)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-[160px]"
-                        >
-                            <option value="">Todos os Parceiros</option>
-                            {data?.parceirosDisponiveis.map((p) => (
-                                <option key={p} value={p}>{p}</option>
-                            ))}
-                        </select>
-                    </div>
+                    {/* Filtro Parceiro (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Parceiro"
+                        placeholder="Todos os Parceiros"
+                        options={(data?.parceirosDisponiveis ?? []).map((p) => ({ value: p, label: p }))}
+                        selected={parceirosFiltro}
+                        onChange={setParceirosFiltro}
+                        minWidth="min-w-[170px]"
+                    />
 
                     {/* Filtro Origem */}
                     <div className="space-y-1.5">
@@ -460,106 +705,172 @@ export default function AproveitamentoFrotaPage() {
                         </select>
                     </div>
 
-                    {/* Filtro Operação (Transferência vs Coleta vs Entrega) */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Operação</p>
-                        <select
-                            value={tipoOperacaoFiltro}
-                            onChange={(e) => setTipoOperacaoFiltro(e.target.value as "TODAS" | "TRANSFERENCIA" | "COLETA_ENTREGA" | "COLETA" | "ENTREGA")}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-[175px]"
-                        >
-                            <option value="TODAS">
-                                Todas as Operações {data?.contadoresGlobais ? `(${data.contadoresGlobais.totalTransferencias + data.contadoresGlobais.totalColetasEntregas})` : ""}
-                            </option>
-                            <option value="TRANSFERENCIA">
-                                🔄 Transferência {data?.contadoresGlobais ? `(${data.contadoresGlobais.totalTransferencias})` : ""}
-                            </option>
-                            <option value="COLETA">
-                                📥 Coleta {data?.contadoresGlobais ? `(${data.contadoresGlobais.totalColetas})` : ""}
-                            </option>
-                            <option value="ENTREGA">
-                                📤 Entrega {data?.contadoresGlobais ? `(${data.contadoresGlobais.totalEntregas})` : ""}
-                            </option>
-                            <option value="COLETA_ENTREGA">
-                                📦 Coleta &amp; Entrega (Todos) {data?.contadoresGlobais ? `(${data.contadoresGlobais.totalColetasEntregas})` : ""}
-                            </option>
-                        </select>
-                    </div>
+                    {/* Filtro Operação (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Operação"
+                        placeholder={`Todas as Operações ${data?.contadoresGlobais ? `(${data.contadoresGlobais.totalTransferencias + data.contadoresGlobais.totalColetasEntregas})` : ""}`}
+                        options={[
+                            {
+                                value: "TRANSFERENCIA",
+                                label: `🔄 Transferência ${data?.contadoresGlobais ? `(${data.contadoresGlobais.totalTransferencias})` : ""}`,
+                            },
+                            {
+                                value: "COLETA",
+                                label: `📥 Coleta ${data?.contadoresGlobais ? `(${data.contadoresGlobais.totalColetas})` : ""}`,
+                            },
+                            {
+                                value: "ENTREGA",
+                                label: `📤 Entrega ${data?.contadoresGlobais ? `(${data.contadoresGlobais.totalEntregas})` : ""}`,
+                            },
+                            {
+                                value: "COLETA_ENTREGA",
+                                label: `📦 Coleta & Entrega (Todos) ${data?.contadoresGlobais ? `(${data.contadoresGlobais.totalColetasEntregas})` : ""}`,
+                            },
+                        ]}
+                        selected={tiposOperacaoFiltro}
+                        onChange={(vals) => {
+                            const next = vals as TipoOperacaoItem[];
+                            setTiposOperacaoFiltro(next);
+                            const hasCE = next.some(
+                                (op) => op === "COLETA" || op === "ENTREGA" || op === "COLETA_ENTREGA"
+                            );
+                            if (!hasCE) {
+                                setFiltroMinutaOperacao([]);
+                            }
+                        }}
+                        minWidth="min-w-[185px]"
+                    />
 
-                    {/* Filtro Tipo Veículo */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Porte / Tipo</p>
-                        <select
-                            value={tipoVeiculoFiltro}
-                            onChange={(e) => setTipoVeiculoFiltro(e.target.value)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-[140px]"
-                        >
-                            <option value="">Todos os Portes</option>
-                            <option value="TRUCK">Truck (12t a 16t / 50m³)</option>
-                            <option value="CAVALO MECANICO">Cavalo (24t a 30t / 100m³)</option>
-                            <option value="VUC / 3/4">VUC / 3/4 (4t / 25m³)</option>
-                            <option value="ONIBUS">🚌 Ônibus (Bagageiro 2t a 4.5t)</option>
-                        </select>
-                    </div>
+                    {/* Selecionável de Minutas (Coleta / Entrega) exibido ao selecionar Coleta, Entrega ou Coleta & Entrega */}
+                    {temOperacaoColetaOuEntregaSelecionada && (
+                        <div className="space-y-1.5 animate-in fade-in duration-150">
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-bold text-orange-700 uppercase tracking-wider">
+                                    Contém Minuta de
+                                </p>
+                                {filtroMinutaOperacao.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setFiltroMinutaOperacao([])}
+                                        className="text-[10px] font-bold text-slate-400 hover:text-orange-600 transition-colors"
+                                        title="Limpar filtro de minutas"
+                                    >
+                                        Limpar
+                                    </button>
+                                )}
+                            </div>
+                            <div className="flex items-center gap-1.5 bg-orange-50/70 p-1 rounded-lg border border-orange-200">
+                                <button
+                                    type="button"
+                                    onClick={() => toggleFiltroMinutaOperacao("COLETA")}
+                                    title="Filtra viagens que contenham pelo menos uma minuta de Coleta"
+                                    className={`px-3 py-1 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                        filtroMinutaOperacao.includes("COLETA")
+                                            ? "bg-amber-600 text-white shadow-sm"
+                                            : "bg-white text-amber-800 border border-amber-200 hover:bg-amber-100/60"
+                                    }`}
+                                >
+                                    <span>📥 Coleta</span>
+                                    {data?.contadoresGlobais?.comMinutaColeta !== undefined && (
+                                        <span
+                                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                                                filtroMinutaOperacao.includes("COLETA")
+                                                    ? "bg-amber-800/60 text-amber-50"
+                                                    : "bg-amber-100 text-amber-800"
+                                            }`}
+                                        >
+                                            {data.contadoresGlobais.comMinutaColeta}
+                                        </span>
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => toggleFiltroMinutaOperacao("ENTREGA")}
+                                    title="Filtra viagens que contenham pelo menos uma minuta de Entrega"
+                                    className={`px-3 py-1 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                                        filtroMinutaOperacao.includes("ENTREGA")
+                                            ? "bg-indigo-600 text-white shadow-sm"
+                                            : "bg-white text-indigo-800 border border-indigo-200 hover:bg-indigo-100/60"
+                                    }`}
+                                >
+                                    <span>📤 Entrega</span>
+                                    {data?.contadoresGlobais?.comMinutaEntrega !== undefined && (
+                                        <span
+                                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                                                filtroMinutaOperacao.includes("ENTREGA")
+                                                    ? "bg-indigo-800/60 text-indigo-50"
+                                                    : "bg-indigo-100 text-indigo-800"
+                                            }`}
+                                        >
+                                            {data.contadoresGlobais.comMinutaEntrega}
+                                        </span>
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
-                    {/* Filtro Status Manifesto */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Status Manifesto</p>
-                        <select
-                            value={statusManifestoFiltro}
-                            onChange={(e) => setStatusManifestoFiltro(e.target.value)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-[160px]"
-                        >
-                            <option value="">Todos os Status</option>
-                            {data?.statusDisponiveis.map((s) => (
-                                <option key={s} value={s}>{s}</option>
-                            ))}
-                        </select>
-                    </div>
+                    {/* Filtro Porte / Tipo Veículo (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Porte / Tipo"
+                        placeholder="Todos os Portes"
+                        options={[
+                            { value: "TRUCK", label: "Truck (12t a 16t / 50m³)" },
+                            { value: "CAVALO MECANICO", label: "Cavalo (24t a 30t / 100m³)" },
+                            { value: "VUC / 3/4", label: "VUC / 3/4 (4t / 25m³)" },
+                            { value: "ONIBUS", label: "🚌 Ônibus (Bagageiro 2t a 4.5t)" },
+                        ]}
+                        selected={tiposVeiculoFiltro}
+                        onChange={setTiposVeiculoFiltro}
+                        minWidth="min-w-[165px]"
+                    />
 
-                    {/* Filtro Tipo de Manifesto (manifesto_tipo) */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Tipo Manifesto</p>
-                        <select
-                            value={tipoManifestoFiltro}
-                            onChange={(e) => setTipoManifestoFiltro(e.target.value)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400 min-w-[150px]"
-                        >
-                            <option value="">Todos os Tipos</option>
-                            {data?.tiposManifestoDisponiveis?.map((t) => (
-                                <option key={t} value={t}>{t}</option>
-                            ))}
-                        </select>
-                    </div>
+                    {/* Filtro Status Manifesto (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Status Manifesto"
+                        placeholder="Todos os Status"
+                        options={(data?.statusDisponiveis ?? []).map((s) => ({ value: s, label: s }))}
+                        selected={statusManifestosFiltro}
+                        onChange={setStatusManifestosFiltro}
+                        minWidth="min-w-[165px]"
+                    />
 
-                    {/* Filtro Ocupação */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Ocupação</p>
-                        <select
-                            value={ocupacaoFiltro}
-                            onChange={(e) => setOcupacaoFiltro(e.target.value as NivelOcupacaoFiltro)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400"
-                        >
-                            <option value="TODAS">Todas as Faixas</option>
-                            <option value="CRITICA">🔴 Crítica (&lt; 50%)</option>
-                            <option value="ATENCAO">🟡 Atenção (50% a 75%)</option>
-                            <option value="IDEAL">🟢 Ideal (&gt; 75%)</option>
-                        </select>
-                    </div>
+                    {/* Filtro Tipo de Manifesto (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Tipo Manifesto"
+                        placeholder="Todos os Tipos"
+                        options={(data?.tiposManifestoDisponiveis ?? []).map((t) => ({ value: t, label: t }))}
+                        selected={tiposManifestoFiltro}
+                        onChange={setTiposManifestoFiltro}
+                        minWidth="min-w-[155px]"
+                    />
 
-                    {/* Filtro Margem */}
-                    <div className="space-y-1.5">
-                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Margem</p>
-                        <select
-                            value={margemFiltro}
-                            onChange={(e) => setMargemFiltro(e.target.value as MargemFiltro)}
-                            className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-orange-400"
-                        >
-                            <option value="TODAS">Todas</option>
-                            <option value="LUCRO">🟢 No Lucro (Receita &gt; Custo)</option>
-                            <option value="PREJUIZO">🔴 No Prejuízo (Custo &gt; Receita)</option>
-                        </select>
-                    </div>
+                    {/* Filtro Ocupação (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Ocupação"
+                        placeholder="Todas as Faixas"
+                        options={[
+                            { value: "CRITICA", label: "🔴 Crítica (< 50%)" },
+                            { value: "ATENCAO", label: "🟡 Atenção (50% a 75%)" },
+                            { value: "IDEAL", label: "🟢 Ideal (> 75%)" },
+                        ]}
+                        selected={ocupacoesFiltro}
+                        onChange={(vals) => setOcupacoesFiltro(vals as NivelOcupacaoItem[])}
+                        minWidth="min-w-[160px]"
+                    />
+
+                    {/* Filtro Margem (Múltipla Seleção) */}
+                    <MultiSelectDropdown
+                        label="Margem"
+                        placeholder="Todas"
+                        options={[
+                            { value: "LUCRO", label: "🟢 No Lucro (Receita > Custo)" },
+                            { value: "PREJUIZO", label: "🔴 No Prejuízo (Custo > Receita)" },
+                        ]}
+                        selected={margensFiltro}
+                        onChange={(vals) => setMargensFiltro(vals as MargemItem[])}
+                        minWidth="min-w-[155px]"
+                    />
 
                     {/* Busca com seletor de campo */}
                     <div className="space-y-1.5 flex-1 min-w-[300px]">
@@ -1082,7 +1393,11 @@ export default function AproveitamentoFrotaPage() {
                                                                                                 <td className="px-3 py-2 whitespace-nowrap">
                                                                                                     <span className="font-bold text-slate-700">{v.totalVolumes}</span>
                                                                                                     <span className="text-[10px] text-gray-400 block">
-                                                                                                        {v.totalMinutas} minuta(s){v.totalColetas > 0 ? ` • ${v.totalColetas} coleta(s)` : ""}
+                                                                                                        {isSomenteColetaAtivo
+                                                                                                            ? `${v.totalMinutas} minuta(s) de coleta${v.totalColetas > 0 ? ` • ${v.totalColetas} coleta(s)` : ""}`
+                                                                                                            : isSomenteEntregaAtivo
+                                                                                                                ? `${v.totalMinutas} minuta(s) de entrega`
+                                                                                                                : `${v.totalMinutas} minuta(s)${v.totalColetas > 0 ? ` • ${v.totalColetas} coleta(s)` : ""}`}
                                                                                                     </span>
                                                                                                 </td>
                                                                                                 <td className="px-3 py-2 whitespace-nowrap">
@@ -1107,6 +1422,13 @@ export default function AproveitamentoFrotaPage() {
                                                                                                         onClick={() => {
                                                                                                             setManifestoModalId(v.idManifesto);
                                                                                                             setManifestoSelecionado(v);
+                                                                                                            setOperacaoMinutaModalFiltro(
+                                                                                                                isSomenteColetaAtivo
+                                                                                                                    ? "COLETA"
+                                                                                                                    : isSomenteEntregaAtivo
+                                                                                                                        ? "ENTREGA"
+                                                                                                                        : "TODAS"
+                                                                                                            );
                                                                                                             setBuscaMinutaModal(
                                                                                                                 (campoBusca === "REMETENTE" || campoBusca === "DESTINATARIO") && searchQuery
                                                                                                                     ? searchQuery
@@ -1115,7 +1437,15 @@ export default function AproveitamentoFrotaPage() {
                                                                                                         }}
                                                                                                         className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-all active:scale-95"
                                                                                                     >
-                                                                                                        🔍 {v.totalMinutas > 0 ? `Minutas (${v.totalMinutas})` : v.totalColetas > 0 ? `Coletas (${v.totalColetas})` : `Minutas (0)`}
+                                                                                                        🔍 {isSomenteColetaAtivo
+                                                                                                            ? `Minutas Coleta (${v.totalMinutas})`
+                                                                                                            : isSomenteEntregaAtivo
+                                                                                                                ? `Minutas Entrega (${v.totalMinutas})`
+                                                                                                                : v.totalMinutas > 0
+                                                                                                                    ? `Minutas (${v.totalMinutas})`
+                                                                                                                    : v.totalColetas > 0
+                                                                                                                        ? `Coletas (${v.totalColetas})`
+                                                                                                                        : `Minutas (0)`}
                                                                                                     </button>
                                                                                                 </td>
                                                                                             </tr>
@@ -1249,6 +1579,7 @@ export default function AproveitamentoFrotaPage() {
                                     setManifestoModalId(null);
                                     setManifestoSelecionado(null);
                                     setBuscaMinutaModal("");
+                                    setOperacaoMinutaModalFiltro("TODAS");
                                 }}
                                 className="h-8 w-8 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 flex items-center justify-center font-bold text-sm transition-colors"
                             >
@@ -1292,9 +1623,31 @@ export default function AproveitamentoFrotaPage() {
                                         </div>
                                     </div>
 
-                                    {/* Barra de Pesquisa de Minutas do Manifesto */}
+                                    {/* Barra de Pesquisa e Filtro de Operação (Coleta vs Entrega) das Minutas do Manifesto */}
                                     <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                                        <div className="relative flex-1 min-w-[260px]">
+                                        <div className="flex bg-white p-1 rounded-lg border border-slate-200 gap-1">
+                                            {([
+                                                { key: "TODAS", label: `Todas (${contadoresMinutasModal.total})`, icon: "📋" },
+                                                { key: "COLETA", label: `Coletas (${contadoresMinutasModal.coletas})`, icon: "📥" },
+                                                { key: "ENTREGA", label: `Entregas (${contadoresMinutasModal.entregas})`, icon: "📤" },
+                                            ] as const).map(({ key, label, icon }) => (
+                                                <button
+                                                    key={key}
+                                                    type="button"
+                                                    onClick={() => setOperacaoMinutaModalFiltro(key)}
+                                                    className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all flex items-center gap-1 ${
+                                                        operacaoMinutaModalFiltro === key
+                                                            ? "bg-orange-500 text-white shadow-sm"
+                                                            : "text-slate-600 hover:bg-slate-100"
+                                                    }`}
+                                                >
+                                                    <span>{icon}</span>
+                                                    <span>{label}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+
+                                        <div className="relative flex-1 min-w-[240px]">
                                             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">🔍</span>
                                             <input
                                                 type="text"
@@ -1368,6 +1721,16 @@ export default function AproveitamentoFrotaPage() {
                                                                             <span className="text-[10px] opacity-60">↗</span>
                                                                         </a>
                                                                     )}
+                                                                    <span
+                                                                        className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded-full border ${
+                                                                            m.operacaoMinuta === "COLETA"
+                                                                                ? "bg-amber-50 text-amber-800 border-amber-200"
+                                                                                : "bg-indigo-50 text-indigo-800 border-indigo-200"
+                                                                        }`}
+                                                                        title={m.motivoOperacaoMinuta}
+                                                                    >
+                                                                        {m.operacaoMinuta === "COLETA" ? "📥 Coleta" : "📤 Entrega"}
+                                                                    </span>
                                                                     {m.idColeta && m.tipoRegistro !== "COLETA" && (
                                                                         <span
                                                                             className="text-[9px] font-extrabold px-1.5 py-0.2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full"
@@ -1387,11 +1750,10 @@ export default function AproveitamentoFrotaPage() {
                                                                         {m.remetenteColeta || "Coleta sem minuta vinculada"}
                                                                     </span>
                                                                 ) : (
-                                                                    m.cteNumero && (
-                                                                        <span className="block text-[10px] text-gray-400 font-normal">
-                                                                            CTE: {m.cteNumero}
-                                                                        </span>
-                                                                    )
+                                                                    <span className="block text-[10px] text-gray-400 font-normal">
+                                                                        {m.cteNumero ? `CTE: ${m.cteNumero}` : ""}
+                                                                        {m.prevEntrega ? `${m.cteNumero ? " • " : ""}Prev: ${m.prevEntrega}` : ""}
+                                                                    </span>
                                                                 )}
                                                                 {m.anomaliaVolume && (
                                                                     <span
@@ -1482,6 +1844,7 @@ export default function AproveitamentoFrotaPage() {
                                     setManifestoModalId(null);
                                     setManifestoSelecionado(null);
                                     setBuscaMinutaModal("");
+                                    setOperacaoMinutaModalFiltro("TODAS");
                                 }}
                                 className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition-all shadow-sm active:scale-95"
                             >

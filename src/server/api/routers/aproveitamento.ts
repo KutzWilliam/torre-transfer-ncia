@@ -5,7 +5,10 @@ import {
     obterRotasContratuais,
     identificarParceiroBrudam,
     encontrarRotaCompativel,
-    type RotaContratual
+    obterCadastroFrota,
+    normalizarPlaca,
+    type RotaContratual,
+    type CadastroFrotaVeiculo
 } from "@/server/services/capacidadeFornecedores";
 
 interface ManifestoBrudamRow {
@@ -28,6 +31,8 @@ interface ManifestoBrudamRow {
     valor_total_km: string | null;
     pedagio: string | null;
     total_minutas: string;
+    minutas_coleta_diretas: string | null;
+    minutas_entrega_diretas: string | null;
     soma_peso_kg: string | null;
     soma_peso_cubado_kg: string | null;
     soma_peso_taxado_kg: string | null;
@@ -84,7 +89,8 @@ function inferirCapacidadeVeiculo(
     rawCapacidadeKg: string | null,
     rawCapacidadeM3: string | null,
     modeloVeiculo: string | null,
-    tipoVeiculoBanco: string | null
+    tipoVeiculoBanco: string | null,
+    veiculoFrota: CadastroFrotaVeiculo | null
 ): { tipoVeiculo: "TRUCK" | "CAVALO MECANICO" | "VUC / 3/4" | "ONIBUS"; capacidadeKg: number; capacidadeM3: number; modalidade: "CAMINHAO" | "ONIBUS" } {
     const isOnibus = tipoVeiculoBanco === "5";
     const modalidade: "CAMINHAO" | "ONIBUS" = isOnibus ? "ONIBUS" : "CAMINHAO";
@@ -120,56 +126,74 @@ function inferirCapacidadeVeiculo(
                        mod.includes("ATEGO 24") || mod.includes("VM 330") || mod.includes("VM 270") ||
                        mod.includes("TECTOR") || mod.includes("16170");
 
-    // Veículos leves / 3/4 / VUC
-    const isLeveMod = mod.includes("ACCELO") || mod.includes("815") || mod.includes("816") ||
-                   mod.includes("8.120") || mod.includes("8.140") || mod.includes("8.150") || mod.includes("8.160") ||
-                   mod.includes("8120") || mod.includes("8140") || mod.includes("8150") || mod.includes("8160") ||
-                   mod.includes("DAILY") || mod.includes("SPRINTER") || mod.includes("HR") ||
-                   mod.includes("MASTER") || mod.includes("VUC") || mod.includes("3/4") ||
-                   mod.includes("STRADA") || mod.includes("DUCATO");
-
+    // Veículos utilitários pequenos / vans / furgões
     const isFurgao = mod.includes("DAILY 35") || mod.includes("35S") || mod.includes("SPRINTER") ||
-                     mod.includes("MASTER") || mod.includes("HR") || mod.includes("DUCATO") || mod.includes("STRADA");
+                     mod.includes("MASTER") || mod.includes("HR") || mod.includes("DUCATO") ||
+                     mod.includes("STRADA") || mod.includes("FIORINO") || mod.includes("KOMBI") ||
+                     mod.includes("JUMPY") || mod.includes("TRANSIT") || mod.includes("BOXER") ||
+                     mod.includes("PARTNER") || mod.includes("KANGU") || mod.includes("KANGOO") ||
+                     mod.includes("SAVEIRO") || mod.includes("MONTANA") || mod.includes("EXPRESS");
 
-    // Caminhões médios / trucks de transferência (ex: VW Delivery, Ford Cargo, Atego, Constellation)
+    // Veículos leves / 3/4 / VUC
+    const isLeveMod = isFurgao ||
+                   ((mod.includes("ACCELO") && !mod.includes("1316") && !mod.includes("1016")) ||
+                    mod.includes("815") || mod.includes("816") || mod.includes("814") ||
+                    mod.includes("710") || mod.includes("712") || mod.includes("709") || mod.includes("608") ||
+                    mod.includes("8.120") || mod.includes("8.140") || mod.includes("8.150") || mod.includes("8.160") ||
+                    mod.includes("8120") || mod.includes("8140") || mod.includes("8150") || mod.includes("8160") ||
+                    mod.includes("6.160") || mod.includes("6160") || mod.includes("7.100") || mod.includes("7.110") || mod.includes("7110") ||
+                    mod.includes("DAILY") || mod.includes("VUC") || mod.includes("3/4") ||
+                    mod.includes("IEV1200") || mod.includes("K2500") || mod.includes("UK2500") || mod.includes("7000D") ||
+                    mod.includes("F4000"));
+
+    // Caminhões médios / tocos / trucks (ex: VW Delivery 9/11/13t, Ford Cargo 13/15/17/24t, MB 1113/1218/1318/1718, Atego, Constellation)
     const isTruckMod = !isLeveMod && (isTruckPesado || mod.includes("DELIVERY") || mod.includes("CARGO") ||
-                      mod.includes("1719") || mod.includes("1723") || mod.includes("1726") || mod.includes("1729") ||
-                      mod.includes("11.180") || mod.includes("13.180") || mod.includes("14.180") ||
-                      mod.includes("11180") || mod.includes("13180") || mod.includes("14180") ||
-                      mod.includes("9.170") || mod.includes("9170") || mod.includes("TRUCK") ||
+                      mod.includes("1718") || mod.includes("1719") || mod.includes("1723") || mod.includes("1726") || mod.includes("1729") ||
+                      mod.includes("11.180") || mod.includes("13.180") || mod.includes("13.190") || mod.includes("14.180") || mod.includes("15.180") ||
+                      mod.includes("11180") || mod.includes("13180") || mod.includes("13190") || mod.includes("14180") || mod.includes("15180") ||
+                      mod.includes("1113") || mod.includes("1218") || mod.includes("1318") || mod.includes("1316") || mod.includes("1016") ||
+                      mod.includes("9.170") || mod.includes("9170") || mod.includes("VM 240") || mod.includes("VM 220") || mod.includes("TRUCK") ||
                       tipoVeiculoBanco === "2");
 
-    // 1. Analisa capacidade bruta do banco de dados
+    // 1. Analisa capacidade bruta do banco de dados Brudam
     let pesoKgBanco = Number(rawCapacidadeKg) || 0;
     let temCapacidadeRealBanco = false;
 
     if (pesoKgBanco > 0 && pesoKgBanco !== 999.99 && pesoKgBanco < 999999) {
         if (pesoKgBanco <= 60) {
-            // Cadastrado em TONELADAS no Brudam (ex: 16.57 -> 16570 kg, 23 -> 23000 kg, 30 -> 30000 kg)
+            // Cadastrado em TONELADAS no Brudam (ex: 16.57 -> 16570 kg, 1.83 -> 1830 kg, 0.62 -> 620 kg)
             const pesoConvertido = Math.round(pesoKgBanco * 1000);
-            // Se for Cavalo ou Truck e o valor der <= 6000 kg (ex: 3.00 -> 3000 kg), é DUMMY no ERP!
             if ((isCavaloMod || isTruckMod) && pesoConvertido <= 6000) {
                 temCapacidadeRealBanco = false;
             } else if (isLeveMod && pesoConvertido > 5500) {
-                // Caso AZT-7C03 (Accelo 815): cadastrado 15.00 no Brudam. Para caminhão leve/3/4 isso é erro (copiado do m³ ou perfil errado)
                 temCapacidadeRealBanco = false;
-            } else {
+            } else if (pesoConvertido >= 300) {
                 pesoKgBanco = pesoConvertido;
                 temCapacidadeRealBanco = true;
             }
-        } else if (pesoKgBanco > 60 && pesoKgBanco < 3500 && (isCavaloMod || isTruckMod || !isLeveMod)) {
-            // Erro clássico de digitação de 1 zero a menos no Brudam (ex: 1400 -> 14000 kg)
-            pesoKgBanco = Math.round(pesoKgBanco * 10);
-            temCapacidadeRealBanco = true;
+        } else if (pesoKgBanco >= 300 && pesoKgBanco < 3500) {
+            // Para vans, furgões, Fiorinos, Kombis e VUCs (ex: 620, 980, 1430, 1500, 1600, 2200, 3350, 3490 kg), o valor no banco é real em KG!
+            if (isCavaloMod || isTruckPesado) {
+                // Erro de 1 zero a menos em caminhão pesado (ex: 1400 -> 14000 kg)
+                pesoKgBanco = Math.round(pesoKgBanco * 10);
+                temCapacidadeRealBanco = true;
+            } else if (isLeveMod || veiculoFrota?.tipoVeiculo === "VUC / 3/4") {
+                // Só rejeita 1400 kg quando o modelo é um 3/4 maior (710/8120/8150) onde digitaram 1400 em vez de 14000 (dummy)
+                const is34Com1400Dummy = pesoKgBanco === 1400 && (mod.includes("710") || mod.includes("8120") || mod.includes("8.120") || mod.includes("8150"));
+                temCapacidadeRealBanco = !is34Com1400Dummy;
+            } else if (isTruckMod && pesoKgBanco === 1400) {
+                pesoKgBanco = 14000;
+                temCapacidadeRealBanco = true;
+            } else {
+                temCapacidadeRealBanco = true;
+            }
         } else if (pesoKgBanco >= 3500 && pesoKgBanco <= 60000) {
-            // Se for Cavalo Mecânico e tiver menos de 10000 kg cadastrado, é dummy
             if (isCavaloMod && pesoKgBanco < 10000) {
                 temCapacidadeRealBanco = false;
-            } else if (isTruckMod && pesoKgBanco <= 6000) {
-                // Truck com 3.000 kg ou 4.000 kg cadastrado é dummy/placeholder no ERP
+            } else if (isTruckMod && pesoKgBanco <= 5500) {
                 temCapacidadeRealBanco = false;
             } else if (isLeveMod && pesoKgBanco > 5500) {
-                // Veículo leve cadastrado com 14400, 16000, 18000 ou 35000 kg no Brudam (usaram perfil de Truck ou erro)
+                // Veículo leve/van cadastrado com 14000, 14400, 16000 ou 18000 kg no Brudam (perfil de Truck aplicado por engano)
                 temCapacidadeRealBanco = false;
             } else {
                 temCapacidadeRealBanco = true;
@@ -181,20 +205,24 @@ function inferirCapacidadeVeiculo(
     let tipoVeiculo: "TRUCK" | "CAVALO MECANICO" | "VUC / 3/4";
     if (isCavaloMod || (temCapacidadeRealBanco && pesoKgBanco >= 19000)) {
         tipoVeiculo = "CAVALO MECANICO";
-    } else if (isTruckMod) {
-        tipoVeiculo = "TRUCK";
-    } else if (isLeveMod || (temCapacidadeRealBanco && pesoKgBanco <= 6000)) {
+    } else if (isLeveMod || (temCapacidadeRealBanco && pesoKgBanco <= 5500)) {
         tipoVeiculo = "VUC / 3/4";
+    } else if (veiculoFrota) {
+        tipoVeiculo = veiculoFrota.tipoVeiculo;
+    } else if (isTruckMod || (temCapacidadeRealBanco && pesoKgBanco >= 6000)) {
+        tipoVeiculo = "TRUCK";
     } else if (rotaContratual) {
         tipoVeiculo = rotaContratual.tipoVeiculo === "CAVALO MECANICO" ? "CAVALO MECANICO" : "TRUCK";
     } else {
         tipoVeiculo = "TRUCK";
     }
 
-    // 3. Define capacidade em Kg (Prioridade: Banco de Dados do Veículo > Rota Contratual da Planilha > Padrão)
+    // 3. Define capacidade em Kg (Prioridade: Banco de Dados Brudam válido > Planilha Cadastro Frota > Rota Contratual > Padrão)
     let capacidadeKg: number;
     if (temCapacidadeRealBanco) {
         capacidadeKg = pesoKgBanco;
+    } else if (veiculoFrota && veiculoFrota.capacidadeKg > 0) {
+        capacidadeKg = veiculoFrota.capacidadeKg;
     } else if (rotaContratual && rotaContratual.pesoKg > 0 && rotaContratual.tipoVeiculo === tipoVeiculo) {
         capacidadeKg = rotaContratual.pesoKg;
     } else {
@@ -209,19 +237,23 @@ function inferirCapacidadeVeiculo(
 
     // Trava de coerência física para evitar que qualquer valor aberrante cadastrado fure o limite da categoria
     if (tipoVeiculo === "VUC / 3/4" && capacidadeKg > 5500) {
-        capacidadeKg = isFurgao ? 1800 : 4000;
+        capacidadeKg = (veiculoFrota && veiculoFrota.capacidadeKg > 0 && veiculoFrota.capacidadeKg <= 5500)
+            ? veiculoFrota.capacidadeKg
+            : (isFurgao ? 1800 : 4000);
     }
 
-    // 4. Define capacidade em m3 (baú)
+    // 4. Define capacidade em m3 (baú) — Prioridade: Banco de Dados Brudam válido > Planilha Cadastro Frota > Rota Contratual > Padrão
     let m3 = Number(rawCapacidadeM3) || 0;
     let m3Valido = false;
 
-    if (tipoVeiculo === "CAVALO MECANICO" && m3 >= 70 && m3 <= 140) m3Valido = true;
-    if (tipoVeiculo === "TRUCK" && m3 >= 35 && m3 <= 75) m3Valido = true;
-    if (tipoVeiculo === "VUC / 3/4" && m3 >= 8 && m3 <= 35) m3Valido = true;
+    if (tipoVeiculo === "CAVALO MECANICO" && m3 >= 65 && m3 <= 140) m3Valido = true;
+    if (tipoVeiculo === "TRUCK" && m3 >= 30 && m3 <= 85) m3Valido = true;
+    if (tipoVeiculo === "VUC / 3/4" && m3 >= 1.5 && m3 <= 35) m3Valido = true;
 
     if (!m3Valido) {
-        if (rotaContratual && rotaContratual.cubagemM3 > 0 && rotaContratual.tipoVeiculo === tipoVeiculo) {
+        if (veiculoFrota && veiculoFrota.capacidadeM3 > 0) {
+            m3 = veiculoFrota.capacidadeM3;
+        } else if (rotaContratual && rotaContratual.cubagemM3 > 0 && rotaContratual.tipoVeiculo === tipoVeiculo) {
             m3 = rotaContratual.cubagemM3;
         } else {
             m3 = tipoVeiculo === "CAVALO MECANICO" ? 100 : (tipoVeiculo === "TRUCK" ? 50 : (isFurgao ? 12 : 25));
@@ -260,21 +292,32 @@ export const aproveitamentoRouter = createTRPCRouter({
         .input(z.object({
             dataInicio: z.string(), // "yyyy-MM-dd"
             dataFim: z.string(),    // "yyyy-MM-dd"
+            datasEspecificas: z.array(z.string()).optional(),
+            mesesEspecificos: z.array(z.string()).optional(),
             parceiro: z.string().optional(),
+            parceiros: z.array(z.string()).optional(),
             origem: z.string().optional(),
             destino: z.string().optional(),
             tipoVeiculo: z.string().optional(),
+            tiposVeiculo: z.array(z.string()).optional(),
             modalidade: z.enum(["TODAS", "CAMINHAO", "ONIBUS"]).optional().default("TODAS"),
             tipoOperacao: z.enum(["TODAS", "TRANSFERENCIA", "COLETA_ENTREGA", "COLETA", "ENTREGA"]).optional().default("TODAS"),
+            tiposOperacao: z.array(z.enum(["TRANSFERENCIA", "COLETA_ENTREGA", "COLETA", "ENTREGA"])).optional(),
+            filtroMinutaOperacao: z.array(z.enum(["COLETA", "ENTREGA"])).optional(),
             statusManifesto: z.string().optional(),
+            statusManifestos: z.array(z.string()).optional(),
             tipoManifesto: z.string().optional(),
+            tiposManifesto: z.array(z.string()).optional(),
             statusOcupacao: z.enum(["TODAS", "CRITICA", "ATENCAO", "IDEAL"]).optional().default("TODAS"),
+            statusOcupacoes: z.array(z.enum(["CRITICA", "ATENCAO", "IDEAL"])).optional(),
             statusMargem: z.enum(["TODAS", "LUCRO", "PREJUIZO"]).optional().default("TODAS"),
+            statusMargens: z.array(z.enum(["LUCRO", "PREJUIZO"])).optional(),
             search: z.string().optional(),
             searchField: z.enum(["TODOS", "PLACA", "MANIFESTO", "PARCEIRO", "REMETENTE", "DESTINATARIO"]).optional().default("TODOS"),
         }))
         .query(async ({ input }) => {
             const rotasContratuais = obterRotasContratuais();
+            const cadastroFrota = obterCadastroFrota();
             const searchQueryTrimmed = (input.search || "").trim();
             const isRemetenteOrDestinatarioSearch =
                 Boolean(searchQueryTrimmed) &&
@@ -287,7 +330,12 @@ export const aproveitamentoRouter = createTRPCRouter({
             const [queryResult, coletasResult, manifestosClienteResult] = await Promise.all([
                 telemetriaDb.query<ManifestoBrudamRow>(`
                     WITH manifestos_filtrados AS (
-                        SELECT id_manifesto
+                        SELECT
+                            m.id_manifesto,
+                            m.tipo::text as m_tipo,
+                            LEFT(m.prev_saida_data::text, 10) as prev_saida_data,
+                            m.transf_origem::text as m_transf_origem,
+                            m.transf_destino::text as m_transf_destino
                         FROM manifesto m
                         WHERE m.prev_saida_data::text NOT LIKE '0000%'
                           AND LEFT(m.prev_saida_data::text, 10) >= $1
@@ -314,6 +362,32 @@ export const aproveitamentoRouter = createTRPCRouter({
                         SELECT 
                             ml.id_manifesto,
                             COUNT(DISTINCT ml.minuta) as total_minutas,
+                            COUNT(DISTINCT ml.minuta) FILTER (
+                                WHERE (
+                                    (mf.m_transf_destino IS NOT NULL AND mf.m_transf_destino != '0' AND mn.transf_origem::text = mf.m_transf_destino AND mn.transf_origem::text != COALESCE(mf.m_transf_origem, ''))
+                                    OR (
+                                        mf.m_tipo IN ('2', '3', '4')
+                                        AND COALESCE(LEFT(mn.coleta_data::text, 10), LEFT(mn.cte_data::text, 10)) = mf.prev_saida_data
+                                        AND mn.prev_entrega IS NOT NULL
+                                        AND mn.prev_entrega::text NOT LIKE '0000%'
+                                        AND LEFT(mn.prev_entrega::text, 10) > mf.prev_saida_data
+                                        AND (mn.data_entrega IS NULL OR LEFT(mn.data_entrega::text, 10) != mf.prev_saida_data)
+                                    )
+                                )
+                            ) as minutas_coleta_diretas,
+                            COUNT(DISTINCT ml.minuta) FILTER (
+                                WHERE NOT (
+                                    (mf.m_transf_destino IS NOT NULL AND mf.m_transf_destino != '0' AND mn.transf_origem::text = mf.m_transf_destino AND mn.transf_origem::text != COALESCE(mf.m_transf_origem, ''))
+                                    OR (
+                                        mf.m_tipo IN ('2', '3', '4')
+                                        AND COALESCE(LEFT(mn.coleta_data::text, 10), LEFT(mn.cte_data::text, 10)) = mf.prev_saida_data
+                                        AND mn.prev_entrega IS NOT NULL
+                                        AND mn.prev_entrega::text NOT LIKE '0000%'
+                                        AND LEFT(mn.prev_entrega::text, 10) > mf.prev_saida_data
+                                        AND (mn.data_entrega IS NULL OR LEFT(mn.data_entrega::text, 10) != mf.prev_saida_data)
+                                    )
+                                )
+                            ) as minutas_entrega_diretas,
                             COALESCE(SUM(mn.total_peso), 0) as soma_peso_kg,
                             COALESCE(SUM(mn.total_cubo), 0) as soma_peso_cubado_kg,
                             COALESCE(SUM(mn.total_taxado), 0) as soma_peso_taxado_kg,
@@ -373,6 +447,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                         m.valor_total_km::text,
                         m.pedagio::text,
                         COALESCE(ma.total_minutas, 0)::text as total_minutas,
+                        COALESCE(ma.minutas_coleta_diretas, 0)::text as minutas_coleta_diretas,
+                        COALESCE(ma.minutas_entrega_diretas, 0)::text as minutas_entrega_diretas,
                         ma.soma_peso_kg::text,
                         ma.soma_peso_cubado_kg::text,
                         ma.soma_peso_taxado_kg::text,
@@ -585,6 +661,16 @@ export const aproveitamentoRouter = createTRPCRouter({
                 mapaColetasPorManifesto.set(cRow.id_manifesto, cRow);
             }
 
+            const opsSelecionadas = (input.tiposOperacao && input.tiposOperacao.length > 0)
+                ? input.tiposOperacao
+                : (input.tipoOperacao && input.tipoOperacao !== "TODAS" ? [input.tipoOperacao] : []);
+            const minutasOpSelecionadas = input.filtroMinutaOperacao ?? [];
+            const temMinutaOpColeta = minutasOpSelecionadas.includes("COLETA");
+            const temMinutaOpEntrega = minutasOpSelecionadas.includes("ENTREGA");
+
+            const temOpColeta = temMinutaOpColeta || (minutasOpSelecionadas.length === 0 && (opsSelecionadas.includes("COLETA") || opsSelecionadas.includes("COLETA_ENTREGA")));
+            const temOpEntrega = temMinutaOpEntrega || (minutasOpSelecionadas.length === 0 && (opsSelecionadas.includes("ENTREGA") || opsSelecionadas.includes("COLETA_ENTREGA")));
+
             // 2. Processa cada viagem cruzando com as regras da planilha de capacidade
             const viagensProcessadas = rows.map((r) => {
                 const colAgg = mapaColetasPorManifesto.get(r.id_manifesto);
@@ -595,14 +681,16 @@ export const aproveitamentoRouter = createTRPCRouter({
                 const destino = normalizarNomeUnidade(destinoBruto) || (r.tipo_manifesto_id === "4" || (Number(colAgg?.total_coletas) || 0) > 0 ? "Coleta / Entrega Local" : "Destino não inf.");
 
                 const rotaContratual = encontrarRotaCompativel(parceiroIdentificado, origem, destino, rotasContratuais);
+                const veiculoFrota = cadastroFrota.get(normalizarPlaca(r.placa)) ?? null;
 
-                // Define capacidade oficial com normalização inteligente (Planilha > Brudam saneado > Padrão)
+                // Define capacidade oficial com normalização inteligente (Brudam saneado > Cadastro Frota > Rota Contratual > Padrão)
                 const { tipoVeiculo, capacidadeKg, capacidadeM3, modalidade } = inferirCapacidadeVeiculo(
                     rotaContratual,
                     r.capacidade_veiculo_kg,
                     r.capacidade_veiculo_m3,
                     r.modelo_veiculo,
-                    r.tipo_veiculo_banco
+                    r.tipo_veiculo_banco,
+                    veiculoFrota
                 );
 
                 const isDiffDest = (
@@ -613,6 +701,13 @@ export const aproveitamentoRouter = createTRPCRouter({
 
                 const qtdEntregasDiretas = Number(r.total_minutas) || 0;
                 const qtdColetas = Number(colAgg?.total_coletas) || 0;
+                const qtdMinutasColetaDiretas = Number(r.minutas_coleta_diretas) || 0;
+                const qtdMinutasEntregaDiretas = Number(r.minutas_entrega_diretas) || 0;
+                const qtdMinutasViaColeta = Number(colAgg?.total_minutas_coleta) || 0;
+
+                const temMinutaColeta = (qtdColetas + qtdMinutasViaColeta + qtdMinutasColetaDiretas) > 0;
+                const temMinutaEntrega = qtdMinutasEntregaDiretas > 0;
+
                 const temEntrega = !isTransferencia && qtdEntregasDiretas > 0;
                 const temColeta = !isTransferencia && (qtdColetas > 0 || qtdEntregasDiretas === 0);
 
@@ -640,22 +735,53 @@ export const aproveitamentoRouter = createTRPCRouter({
                 const vKmValido = (vKmRaw > 0 && vKmRaw < 200000) ? vKmRaw : 0;
                 const custoViagem = cMotRaw + vKmValido + pedRaw;
 
-                const pesoCarregadoKg = (Number(r.soma_peso_kg) || 0) + (Number(colAgg?.soma_peso_kg) || 0);
-                const cuboCarregadoM3 = (Number(r.soma_cubo_m3) || 0) + (Number(colAgg?.soma_cubo_m3) || 0);
-                const cuboCarregadoM3Bruto = ((Number(r.soma_cubo_m3_bruto) || 0) + (Number(colAgg?.soma_cubo_m3_bruto) || 0)) || cuboCarregadoM3;
+                const isColetaActive = !isTransferencia && temOpColeta && !temOpEntrega;
+                const isEntregaActive = !isTransferencia && temOpEntrega && !temOpColeta;
+
+                const pesoEntregaKg = Number(r.soma_peso_kg) || 0;
+                const pesoColetaKg = Number(colAgg?.soma_peso_kg) || 0;
+                const cuboEntregaM3 = Number(r.soma_cubo_m3) || 0;
+                const cuboColetaM3 = Number(colAgg?.soma_cubo_m3) || 0;
+                const cuboBrutoEntregaM3 = Number(r.soma_cubo_m3_bruto) || 0;
+                const cuboBrutoColetaM3 = Number(colAgg?.soma_cubo_m3_bruto) || 0;
+                const volEntrega = Number(r.soma_volumes) || 0;
+                const volColeta = Number(colAgg?.soma_volumes) || 0;
+                const minEntrega = Number(r.total_minutas) || 0;
+                const minColeta = Number(colAgg?.total_minutas_coleta) || 0;
+                const nfEntrega = Number(r.soma_nf_valor) || 0;
+                const nfColeta = Number(colAgg?.soma_nf_valor) || 0;
+
+                const recRateadaEntrega = Number(r.soma_frete_rateado) || 0;
+                const recRateadaColeta = Number(colAgg?.soma_frete_rateado) || 0;
+                const recBrutaEntrega = Number(r.soma_frete_bruto) || 0;
+                const recBrutaColeta = Number(colAgg?.soma_frete_bruto) || 0;
+                const cColEntrega = Number(r.soma_custo_coleta) || 0;
+                const cColColeta = Number(colAgg?.soma_custo_coleta) || 0;
+                const cEntEntrega = Number(r.soma_custo_entrega) || 0;
+                const cEntColeta = Number(colAgg?.soma_custo_entrega) || 0;
+                const cSegEntrega = Number(r.soma_custo_seguro) || 0;
+                const cSegColeta = Number(colAgg?.soma_custo_seguro) || 0;
+                const impEntrega = Number(r.soma_impostos) || 0;
+                const impColeta = Number(colAgg?.soma_impostos) || 0;
+
+                const pesoCarregadoKg = isColetaActive ? pesoColetaKg : (isEntregaActive ? pesoEntregaKg : (pesoEntregaKg + pesoColetaKg));
+                const cuboCarregadoM3 = isColetaActive ? cuboColetaM3 : (isEntregaActive ? cuboEntregaM3 : (cuboEntregaM3 + cuboColetaM3));
+                const cuboCarregadoM3Bruto = (isColetaActive ? cuboBrutoColetaM3 : (isEntregaActive ? cuboBrutoEntregaM3 : (cuboBrutoEntregaM3 + cuboBrutoColetaM3))) || cuboCarregadoM3;
                 const temAnomaliaVolume = cuboCarregadoM3Bruto > 150 || (cuboCarregadoM3Bruto > cuboCarregadoM3 * 2);
-                const totalVolumes = (Number(r.soma_volumes) || 0) + (Number(colAgg?.soma_volumes) || 0);
-                const totalMinutas = (Number(r.total_minutas) || 0) + (Number(colAgg?.total_minutas_coleta) || 0);
-                const totalColetas = Number(colAgg?.total_coletas) || 0;
-                const valorMercadoriaNf = (Number(r.soma_nf_valor) || 0) + (Number(colAgg?.soma_nf_valor) || 0);
+                const totalVolumes = isColetaActive ? volColeta : (isEntregaActive ? volEntrega : (volEntrega + volColeta));
+                const totalMinutas = isColetaActive ? minColeta : (isEntregaActive ? minEntrega : (minEntrega + minColeta));
+                const totalMinutasEntrega = qtdMinutasEntregaDiretas;
+                const totalMinutasColeta = qtdMinutasViaColeta + qtdMinutasColetaDiretas;
+                const totalColetas = isEntregaActive ? 0 : (Number(colAgg?.total_coletas) || 0);
+                const valorMercadoriaNf = isColetaActive ? nfColeta : (isEntregaActive ? nfEntrega : (nfEntrega + nfColeta));
                 
                 // Receitas e Custos Operacionais das Pontas
-                const receitaRateada = (Number(r.soma_frete_rateado) || 0) + (Number(colAgg?.soma_frete_rateado) || 0); // Frete bruto rateado
-                const receitaBrutaMinutas = (Number(r.soma_frete_bruto) || 0) + (Number(colAgg?.soma_frete_bruto) || 0);
-                const custoColetaRateado = (Number(r.soma_custo_coleta) || 0) + (Number(colAgg?.soma_custo_coleta) || 0);
-                const custoEntregaRateado = (Number(r.soma_custo_entrega) || 0) + (Number(colAgg?.soma_custo_entrega) || 0);
-                const custoSeguroRateado = (Number(r.soma_custo_seguro) || 0) + (Number(colAgg?.soma_custo_seguro) || 0);
-                const impostosRateados = (Number(r.soma_impostos) || 0) + (Number(colAgg?.soma_impostos) || 0); // 9,25% PIS/COFINS
+                const receitaRateada = isColetaActive ? recRateadaColeta : (isEntregaActive ? recRateadaEntrega : (recRateadaEntrega + recRateadaColeta)); // Frete bruto rateado
+                const receitaBrutaMinutas = isColetaActive ? recBrutaColeta : (isEntregaActive ? recBrutaEntrega : (recBrutaEntrega + recBrutaColeta));
+                const custoColetaRateado = isColetaActive ? cColColeta : (isEntregaActive ? cColEntrega : (cColEntrega + cColColeta));
+                const custoEntregaRateado = isColetaActive ? cEntColeta : (isEntregaActive ? cEntEntrega : (cEntEntrega + cEntColeta));
+                const custoSeguroRateado = isColetaActive ? cSegColeta : (isEntregaActive ? cSegEntrega : (cSegEntrega + cSegColeta));
+                const impostosRateados = isColetaActive ? impColeta : (isEntregaActive ? impEntrega : (impEntrega + impColeta)); // 9,25% PIS/COFINS
                 const custoPontasRateado = custoColetaRateado + custoEntregaRateado + custoSeguroRateado + impostosRateados;
 
                 // Receita Líquida disponível para cobrir a transferência
@@ -699,6 +825,10 @@ export const aproveitamentoRouter = createTRPCRouter({
                     temAnomaliaVolume,
                     totalVolumes,
                     totalMinutas,
+                    totalMinutasEntrega,
+                    totalMinutasColeta,
+                    temMinutaColeta,
+                    temMinutaEntrega,
                     totalColetas,
                     valorMercadoriaNf,
                     ocupacaoPesoPct,
@@ -726,22 +856,61 @@ export const aproveitamentoRouter = createTRPCRouter({
             });
 
             // 3. Aplicação dos filtros do usuário
+            const datasSet = input.datasEspecificas && input.datasEspecificas.length > 0
+                ? new Set(input.datasEspecificas)
+                : null;
+            const mesesSet = input.mesesEspecificos && input.mesesEspecificos.length > 0
+                ? new Set(input.mesesEspecificos)
+                : null;
+            const parceirosSet = input.parceiros && input.parceiros.length > 0
+                ? new Set(input.parceiros.map(p => p.toLowerCase()))
+                : (input.parceiro ? new Set([input.parceiro.toLowerCase()]) : null);
+            const tiposVeiculoSet = input.tiposVeiculo && input.tiposVeiculo.length > 0
+                ? new Set(input.tiposVeiculo)
+                : (input.tipoVeiculo ? new Set([input.tipoVeiculo]) : null);
+            const statusManifSet = input.statusManifestos && input.statusManifestos.length > 0
+                ? new Set(input.statusManifestos.map(s => s.toLowerCase()))
+                : (input.statusManifesto ? new Set([input.statusManifesto.toLowerCase()]) : null);
+            const tiposManifSet = input.tiposManifesto && input.tiposManifesto.length > 0
+                ? new Set(input.tiposManifesto.map(t => t.toLowerCase()))
+                : (input.tipoManifesto ? new Set([input.tipoManifesto.toLowerCase()]) : null);
+            const ocupacoesSet = input.statusOcupacoes && input.statusOcupacoes.length > 0
+                ? new Set(input.statusOcupacoes)
+                : (input.statusOcupacao && input.statusOcupacao !== "TODAS" ? new Set([input.statusOcupacao]) : null);
+            const margensSet = input.statusMargens && input.statusMargens.length > 0
+                ? new Set(input.statusMargens)
+                : (input.statusMargem && input.statusMargem !== "TODAS" ? new Set([input.statusMargem]) : null);
+
             const viagensFiltradas = viagensProcessadas.filter((v) => {
+                if (datasSet && !datasSet.has(v.data)) return false;
+                if (mesesSet && !mesesSet.has(v.data.substring(0, 7))) return false;
                 if (input.modalidade && input.modalidade !== "TODAS" && v.modalidade !== input.modalidade) return false;
-                if (input.tipoOperacao && input.tipoOperacao !== "TODAS") {
-                    if (input.tipoOperacao === "TRANSFERENCIA" && v.tipoOperacao !== "TRANSFERENCIA") return false;
-                    if (input.tipoOperacao === "COLETA_ENTREGA" && v.tipoOperacao === "TRANSFERENCIA") return false;
-                    if (input.tipoOperacao === "COLETA" && v.tipoOperacao !== "COLETA" && v.tipoOperacao !== "COLETA_ENTREGA") return false;
-                    if (input.tipoOperacao === "ENTREGA" && v.tipoOperacao !== "ENTREGA" && v.tipoOperacao !== "COLETA_ENTREGA") return false;
+                if (opsSelecionadas.length > 0) {
+                    const matchOp = opsSelecionadas.some((op) => {
+                        if (op === "TRANSFERENCIA") return v.tipoOperacao === "TRANSFERENCIA";
+                        if (op === "COLETA_ENTREGA") return v.tipoOperacao !== "TRANSFERENCIA";
+                        if (op === "COLETA") return v.tipoOperacao === "COLETA" || v.tipoOperacao === "COLETA_ENTREGA";
+                        if (op === "ENTREGA") return v.tipoOperacao === "ENTREGA" || v.tipoOperacao === "COLETA_ENTREGA";
+                        return false;
+                    });
+                    if (!matchOp) return false;
                 }
-                if (input.parceiro && v.parceiro.toLowerCase() !== input.parceiro.toLowerCase()) return false;
+                if (minutasOpSelecionadas.length > 0) {
+                    const matchMinutaOp = minutasOpSelecionadas.some((mOp) => {
+                        if (mOp === "COLETA") return v.temMinutaColeta;
+                        if (mOp === "ENTREGA") return v.temMinutaEntrega;
+                        return false;
+                    });
+                    if (!matchMinutaOp) return false;
+                }
+                if (parceirosSet && !parceirosSet.has(v.parceiro.toLowerCase())) return false;
                 if (input.origem && normalizarNomeUnidade(v.origem).toLowerCase() !== normalizarNomeUnidade(input.origem).toLowerCase()) return false;
                 if (input.destino && normalizarNomeUnidade(v.destino).toLowerCase() !== normalizarNomeUnidade(input.destino).toLowerCase()) return false;
-                if (input.tipoVeiculo && v.tipoVeiculo !== input.tipoVeiculo) return false;
-                if (input.statusManifesto && v.statusDescricao.toLowerCase() !== input.statusManifesto.toLowerCase()) return false;
-                if (input.tipoManifesto && v.tipoManifestoDescricao.toLowerCase() !== input.tipoManifesto.toLowerCase() && v.tipoManifestoId !== input.tipoManifesto) return false;
-                if (input.statusOcupacao !== "TODAS" && v.nivelOcupacao !== input.statusOcupacao) return false;
-                if (input.statusMargem !== "TODAS" && v.resultadoFinanceiro !== input.statusMargem) return false;
+                if (tiposVeiculoSet && !tiposVeiculoSet.has(v.tipoVeiculo)) return false;
+                if (statusManifSet && !statusManifSet.has(v.statusDescricao.toLowerCase())) return false;
+                if (tiposManifSet && !tiposManifSet.has(v.tipoManifestoDescricao.toLowerCase()) && !tiposManifSet.has((v.tipoManifestoId || "").toLowerCase())) return false;
+                if (ocupacoesSet && !ocupacoesSet.has(v.nivelOcupacao)) return false;
+                if (margensSet && !margensSet.has(v.resultadoFinanceiro)) return false;
 
                 if (input.search) {
                     const q = input.search.toLowerCase().trim();
@@ -935,6 +1104,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                     totalColetasEntregas: viagensProcessadas.filter(v => v.tipoOperacao !== "TRANSFERENCIA").length,
                     totalColetas: viagensProcessadas.filter(v => v.tipoOperacao === "COLETA" || v.tipoOperacao === "COLETA_ENTREGA").length,
                     totalEntregas: viagensProcessadas.filter(v => v.tipoOperacao === "ENTREGA" || v.tipoOperacao === "COLETA_ENTREGA").length,
+                    comMinutaColeta: viagensProcessadas.filter(v => v.tipoOperacao !== "TRANSFERENCIA" && v.temMinutaColeta).length,
+                    comMinutaEntrega: viagensProcessadas.filter(v => v.tipoOperacao !== "TRANSFERENCIA" && v.temMinutaEntrega).length,
                 },
                 rankingParceiros,
                 rotasPiorOcupacao,
@@ -959,11 +1130,21 @@ export const aproveitamentoRouter = createTRPCRouter({
             const manifestoRes = await telemetriaDb.query(`
                 SELECT 
                     m.id_manifesto,
-                    m.prev_saida_data,
+                    m.tipo::text as tipo_manifesto_id,
+                    m.servico::text as servico_id,
+                    LEFT(m.prev_saida_data::text, 10) as prev_saida_data,
+                    m.base::text as base_id,
+                    m.destino::text as destino_id,
+                    m.transf_origem::text as transf_origem_id,
+                    m.transf_destino::text as transf_destino_id,
+                    uo.cidade as base_cidade,
+                    ud.cidade as destino_cidade,
                     COALESCE(m.custo_motorista, 0) as custo_motorista,
                     COALESCE(m.valor_total_km, 0) as valor_total_km,
                     COALESCE(m.pedagio, 0) as pedagio
                 FROM manifesto m
+                LEFT JOIN unidades uo ON uo.id_unidade::text = m.base::text
+                LEFT JOIN unidades ud ON ud.id_unidade::text = m.destino::text
                 WHERE m.id_manifesto = $1;
             `, [input.idManifesto]);
 
@@ -973,6 +1154,11 @@ export const aproveitamentoRouter = createTRPCRouter({
             const pedManif = Number(mRow?.pedagio) || 0;
             const custoTotalManifesto = mRow ? ((cMotManif > 0 ? cMotManif : (vKmManif <= 200000 ? vKmManif : 0)) + (pedManif <= 5000 ? pedManif : 0)) : 0;
             const prevSaidaData = mRow?.prev_saida_data || null;
+            const manifTipoId = String(mRow?.tipo_manifesto_id || "");
+            const manifTransfOrigem = String(mRow?.transf_origem_id || "");
+            const manifTransfDestino = String(mRow?.transf_destino_id || "");
+            const manifBaseCidade = String(mRow?.base_cidade || "");
+            const manifDestinoCidade = String(mRow?.destino_cidade || "");
 
             // 2. Busca todas as minutas vinculadas (diretas tipo = 1 OU geradas por coletas tipo = 2)
             const [minutasQuery, coletasQuery] = await Promise.all([
@@ -1090,6 +1276,12 @@ export const aproveitamentoRouter = createTRPCRouter({
                         (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0))::float as seguro,
                         mn.origem,
                         mn.destino,
+                        mn.transf_origem::text as mn_transf_origem,
+                        mn.transf_destino::text as mn_transf_destino,
+                        LEFT(mn.cte_data::text, 10) as cte_data,
+                        LEFT(mn.coleta_data::text, 10) as coleta_data,
+                        LEFT(mn.prev_entrega::text, 10) as prev_entrega,
+                        LEFT(mn.data_entrega::text, 10) as data_entrega,
                         mn.chave,
                         mn.cte_numero::text,
                         (COALESCE(rtm.total_manifestos_real, 0) + CASE WHEN tmm.id_coleta IS NOT NULL THEN 1 ELSE 0 END)::int as total_manifestos,
@@ -1250,6 +1442,62 @@ export const aproveitamentoRouter = createTRPCRouter({
                 const resultadoLucroTrecho = receitaLiquidaTrecho - custoTransfTrecho;
                 const custoOperacionalTrecho = custoTransfTrecho + custoPontasTrecho;
 
+                // 4. Classificação da Minuta neste Manifesto: COLETA vs ENTREGA
+                // - Regra 1 (Vínculo de Coleta no Manifesto): veio via manifesto_list.tipo = 2 (possui id_coleta ou tipo_registro = COLETA)
+                // - Regra 2 (Rota / Origem-Destino): origem da minuta = destino do manifesto => Coleta (puxando carga para a base destino);
+                //   destino da minuta = origem do manifesto e destino final no cliente => Entrega
+                // - Regra 3 (Previsão de Entrega vs Data da Viagem): se prev_entrega é vários dias após a viagem (ou a viagem ocorre na data de coleta/emissão antes da entrega), é Coleta; se ocorre no dia da prev_entrega/data_entrega ou após, é Entrega.
+                let operacaoMinuta: "COLETA" | "ENTREGA" = "ENTREGA";
+                let motivoOperacaoMinuta = "Manifesto de Entrega (manifesto_list tipo = 1)";
+
+                const mnTransfOrig = String(m.mn_transf_origem || "");
+                const mnTransfDest = String(m.mn_transf_destino || "");
+                const mnOrigCid = String(m.origem || "");
+                const mnDestCid = String(m.destino || "");
+                const prevEntregaStr = m.prev_entrega ? String(m.prev_entrega) : "";
+                const dataEntregaStr = m.data_entrega ? String(m.data_entrega) : "";
+                const coletaDataStr = m.coleta_data ? String(m.coleta_data) : (m.cte_data ? String(m.cte_data) : "");
+
+                if (m.tipo_registro === "COLETA" || Boolean(m.id_coleta)) {
+                    operacaoMinuta = "COLETA";
+                    motivoOperacaoMinuta = m.id_coleta ? `Vinculada à Coleta #${m.id_coleta} no manifesto` : "Registro de Coleta";
+                } else {
+                    const origemMinutaIgualDestinoManif =
+                        (Boolean(manifTransfDestino) && manifTransfDestino !== "0" && mnTransfOrig === manifTransfDestino && mnTransfOrig !== manifTransfOrigem) ||
+                        (Boolean(manifDestinoCidade) && manifDestinoCidade !== "0" && mnOrigCid === manifDestinoCidade && mnOrigCid !== manifBaseCidade);
+
+                    const destinoMinutaIgualOrigemManif =
+                        (Boolean(manifTransfOrigem) && manifTransfOrigem !== "0" && mnTransfDest === manifTransfOrigem) ||
+                        (Boolean(manifBaseCidade) && manifBaseCidade !== "0" && mnDestCid === manifBaseCidade);
+
+                    if (origemMinutaIgualDestinoManif && !destinoMinutaIgualOrigemManif) {
+                        operacaoMinuta = "COLETA";
+                        motivoOperacaoMinuta = "Origem da minuta coincide com o destino do manifesto";
+                    } else if (destinoMinutaIgualOrigemManif) {
+                        operacaoMinuta = "ENTREGA";
+                        motivoOperacaoMinuta = "Destino da minuta na praça do manifesto (entrega ao cliente)";
+                    } else if (prevSaidaData && prevEntregaStr && !prevEntregaStr.startsWith("0000")) {
+                        const dtViagem = new Date(prevSaidaData + "T12:00:00").getTime();
+                        const dtPrev = new Date(prevEntregaStr + "T12:00:00").getTime();
+                        const diffDiasPrev = Math.round((dtPrev - dtViagem) / (1000 * 60 * 60 * 24));
+
+                        if (dataEntregaStr && dataEntregaStr === prevSaidaData) {
+                            operacaoMinuta = "ENTREGA";
+                            motivoOperacaoMinuta = `Entregue na data da viagem (${dataEntregaStr})`;
+                        } else if (diffDiasPrev <= 0) {
+                            operacaoMinuta = "ENTREGA";
+                            motivoOperacaoMinuta = `Viagem no dia ou após a previsão de entrega (${prevEntregaStr})`;
+                        } else if (
+                            coletaDataStr === prevSaidaData &&
+                            diffDiasPrev >= 2 &&
+                            ["2", "3", "4"].includes(manifTipoId)
+                        ) {
+                            operacaoMinuta = "COLETA";
+                            motivoOperacaoMinuta = `Coletada em ${coletaDataStr} com previsão de entrega para ${prevEntregaStr}`;
+                        }
+                    }
+                }
+
                 return {
                     idMinuta: String(m.id_minuta),
                     idColeta: m.id_coleta ? String(m.id_coleta) : null,
@@ -1257,6 +1505,11 @@ export const aproveitamentoRouter = createTRPCRouter({
                     clienteRemetente: m.cliente_remetente ? String(m.cliente_remetente) : (m.remetente_nome ? String(m.remetente_nome) : null),
                     clienteDestinatario: m.cliente_destinatario ? String(m.cliente_destinatario) : null,
                     tipoRegistro: (m.tipo_registro as "MINUTA" | "COLETA") || "MINUTA",
+                    operacaoMinuta,
+                    motivoOperacaoMinuta,
+                    prevEntrega: prevEntregaStr && !prevEntregaStr.startsWith("0000") ? prevEntregaStr : null,
+                    dataEntrega: dataEntregaStr && !dataEntregaStr.startsWith("0000") ? dataEntregaStr : null,
+                    coletaData: coletaDataStr && !coletaDataStr.startsWith("0000") ? coletaDataStr : null,
                     volumes: Number(m.total_volumes) || 0,
                     pesoKg: Number(m.total_peso) || 0,
                     pesoCubadoKg: Number(m.total_cubo) || 0,
