@@ -9,9 +9,9 @@ import { keepPreviousData } from "@tanstack/react-query";
 import { TruckLoader } from "@/components/TruckLoader";
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
-type NivelAlerta = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO";
+type NivelAlerta = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO" | "ANOMALIA";
 type PeriodoFiltro = "HOJE" | "SEMANA" | "MES" | "DIA_CUSTOM" | "MES_CUSTOM";
-type TipoFiltro = "TODAS" | "RECUPERACAO" | "ATRASO_ROTA" | "ATRASO_TOTAL";
+type TipoFiltro = "TODAS" | "RECUPERACAO" | "ATRASO_ROTA" | "ATRASO_TOTAL" | "ANOMALIAS";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 function fmtMin(min: number): string {
@@ -44,6 +44,7 @@ const NIVEL_CONFIG: Record<NivelAlerta, { label: string; bg: string; text: strin
     ATENCAO:  { label: "Atenção",  bg: "bg-amber-50",    text: "text-amber-700",   bar: "bg-amber-400",   dot: "bg-amber-400"   },
     ATRASADO: { label: "Atrasado", bg: "bg-orange-50",   text: "text-orange-700",  bar: "bg-orange-500",  dot: "bg-orange-500"  },
     CRITICO:  { label: "Crítico",  bg: "bg-red-50",      text: "text-red-700",     bar: "bg-red-600",     dot: "bg-red-600"     },
+    ANOMALIA: { label: "Anomalia (>10h)", bg: "bg-purple-50", text: "text-purple-700", bar: "bg-purple-600", dot: "bg-purple-600" },
 };
 
 // ─── Componentes Auxiliares ───────────────────────────────────────────────────
@@ -95,6 +96,7 @@ function DonutPontualidade({ dist, total }: {
         { nivel: "ATENCAO",  count: dist.ATENCAO  },
         { nivel: "ATRASADO", count: dist.ATRASADO },
         { nivel: "CRITICO",  count: dist.CRITICO  },
+        { nivel: "ANOMALIA", count: dist.ANOMALIA ?? 0 },
     ];
 
     return (
@@ -178,9 +180,11 @@ export default function AnaliseOperacionalPage() {
         const filtradas = data.viagens.filter((v) => {
             // Filtro por Tipo
             let matchTipo = true;
-            const saiuAtrasado  = (v.atrasoSaidaMin ?? 0) > 0;
-            const chegouAtrasado = v.atrasoChegadaMin > 0;
-            if (filtroTipo === "RECUPERACAO")  matchTipo = saiuAtrasado && !chegouAtrasado;
+            const isAnomalia = v.nivelAlerta === "ANOMALIA";
+            const saiuAtrasado  = !isAnomalia && (v.atrasoSaidaMin ?? 0) > 0;
+            const chegouAtrasado = !isAnomalia && v.atrasoChegadaMin > 0;
+            if (filtroTipo === "ANOMALIAS") matchTipo = isAnomalia;
+            else if (filtroTipo === "RECUPERACAO")  matchTipo = saiuAtrasado && !chegouAtrasado;
             else if (filtroTipo === "ATRASO_ROTA")  matchTipo = !saiuAtrasado && chegouAtrasado;
             else if (filtroTipo === "ATRASO_TOTAL") matchTipo = saiuAtrasado && chegouAtrasado;
 
@@ -329,6 +333,7 @@ export default function AnaliseOperacionalPage() {
                                 { key: "RECUPERACAO", label: "Recuperação em Rota", icon: "🔄" },
                                 { key: "ATRASO_ROTA", label: "Atraso em Rota",      icon: "⏩" },
                                 { key: "ATRASO_TOTAL",label: "Atraso Total",        icon: "🔴" },
+                                { key: "ANOMALIAS",   label: "Anomalias (>10h)",    icon: "⚠️" },
                             ] as { key: TipoFiltro; label: string; icon: string }[]).map(({ key, label, icon }) => (
                                 <button
                                     key={key}
@@ -377,12 +382,13 @@ export default function AnaliseOperacionalPage() {
                 ) : data ? (
                     <>
                         {/* ── KPIs ── */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-                            <KpiCard icon="🚛" label="Total Finalizadas"  value={data.kpis.total}         colorClass="border-l-blue-400"    sub="no período" />
-                            <KpiCard icon="✅" label="Pontualidade"       value={`${data.kpis.pontualidade}%`} colorClass={data.kpis.pontualidade >= 80 ? "border-l-emerald-500" : "border-l-red-500"} sub="chegaram no prazo" />
-                            <KpiCard icon="⏱" label="Média de Atraso"    value={fmtMin(data.kpis.mediaAtraso)} colorClass="border-l-amber-400" sub="das viagens atrasadas" />
-                            <KpiCard icon="🔴" label="Viagens Críticas"   value={data.kpis.criticas}     colorClass={data.kpis.criticas > 0 ? "border-l-red-600" : "border-l-slate-200"} sub="atraso > 60 min" />
-                            <KpiCard icon="⚡" label="Atraso Acumulado"   value={`${Math.floor(data.kpis.somaAtrasos / 60)}h`} colorClass="border-l-orange-400" sub={`${data.kpis.somaAtrasos % 60 > 0 ? (data.kpis.somaAtrasos % 60) + "min" : ""} em atrasos`} />
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+                            <KpiCard icon="🚛" label="Viagens Válidas"    value={data.kpis.total}         colorClass="border-l-blue-400"    sub="atraso ≤ 10h (base SLA)" />
+                            <KpiCard icon="✅" label="Pontualidade"       value={`${data.kpis.pontualidade}%`} colorClass={data.kpis.pontualidade >= 80 ? "border-l-emerald-500" : "border-l-red-500"} sub="chegaram no prazo (s/ anomalias)" />
+                            <KpiCard icon="⏱" label="Média de Atraso"    value={fmtMin(data.kpis.mediaAtraso)} colorClass="border-l-amber-400" sub="das atrasadas (≤ 10h)" />
+                            <KpiCard icon="🔴" label="Viagens Críticas"   value={data.kpis.criticas}     colorClass={data.kpis.criticas > 0 ? "border-l-red-600" : "border-l-slate-200"} sub="atraso 60 min a 10h" />
+                            <KpiCard icon="⚡" label="Atraso Acumulado"   value={`${Math.floor(data.kpis.somaAtrasos / 60)}h`} colorClass="border-l-orange-400" sub={`${data.kpis.somaAtrasos % 60 > 0 ? (data.kpis.somaAtrasos % 60) + "min" : ""} (s/ anomalias)`} />
+                            <KpiCard icon="⚠️" label="Anomalias (> 10h)"  value={data.kpis.anomalias ?? 0} colorClass={(data.kpis.anomalias ?? 0) > 0 ? "border-l-purple-600" : "border-l-slate-200"} sub="isoladas do cálculo de SLA" />
                         </div>
 
                         {/* ── Gráficos ── */}
@@ -431,7 +437,10 @@ export default function AnaliseOperacionalPage() {
                                         <span>Atrasado</span><span className="font-bold">+30 a +59 min</span>
                                     </div>
                                     <div className="flex justify-between text-xs text-red-600">
-                                        <span>Crítico</span><span className="font-bold">+60 min ou mais</span>
+                                        <span>Crítico</span><span className="font-bold">+60 min a 24h</span>
+                                    </div>
+                                    <div className="flex justify-between text-xs text-purple-700">
+                                        <span>Anomalia (Isolada do SLA)</span><span className="font-bold">&gt; 24 horas</span>
                                     </div>
                                 </div>
                             </div>
@@ -442,10 +451,10 @@ export default function AnaliseOperacionalPage() {
                             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
                                 <div>
                                     <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wider">📋 Viagens Finalizadas no Período</h2>
-                                    <p className="text-xs text-slate-400 mt-0.5">{viagensOrdenadas.length} de {data.kpis.total} viagem(ns) exibida(s)
+                                    <p className="text-xs text-slate-400 mt-0.5">{viagensOrdenadas.length} de {data.viagens.length} viagem(ns) exibida(s)
                                         {filtroTipo !== "TODAS" && (
                                             <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700">
-                                                {{ RECUPERACAO: "🔄 Recuperação em Rota", ATRASO_ROTA: "⏩ Atraso em Rota", ATRASO_TOTAL: "🔴 Atraso Total", TODAS: "" }[filtroTipo]}
+                                                {{ RECUPERACAO: "🔄 Recuperação em Rota", ATRASO_ROTA: "⏩ Atraso em Rota", ATRASO_TOTAL: "🔴 Atraso Total", ANOMALIAS: "⚠️ Anomalias (> 24h)", TODAS: "" }[filtroTipo]}
                                             </span>
                                         )}
                                     </p>

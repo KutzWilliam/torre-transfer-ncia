@@ -712,7 +712,7 @@ export const viagemRouter = createTRPCRouter({
             });
 
             // Enriquecer cada viagem com métricas calculadas
-            type NivelAlerta = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO";
+            type NivelAlerta = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO" | "ANOMALIA";
 
             // ⚡ Otimização: calcula pico de velocidade diretamente no banco com uma única query SQL
             // Evita carregar centenas de milhares de linhas de telemetria em memória
@@ -762,8 +762,11 @@ export const viagemRouter = createTRPCRouter({
                     ? Math.round((v.dataFimEfetivo.getTime() - v.dataInicioEfetivo.getTime()) / 60000)
                     : null;
 
+                const isAnomalia = atrasoChegadaMin > 600 || (atrasoSaidaMin !== null && atrasoSaidaMin > 600);
+
                 let nivelAlerta: NivelAlerta = "PONTUAL";
-                if (atrasoChegadaMin >= 60) nivelAlerta = "CRITICO";
+                if (isAnomalia) nivelAlerta = "ANOMALIA";
+                else if (atrasoChegadaMin >= 60) nivelAlerta = "CRITICO";
                 else if (atrasoChegadaMin >= 30) nivelAlerta = "ATRASADO";
                 else if (atrasoChegadaMin >= 10) nivelAlerta = "ATENCAO";
 
@@ -783,16 +786,21 @@ export const viagemRouter = createTRPCRouter({
                     duracaoPrevistaMin,
                     duracaoRealMin,
                     nivelAlerta,
+                    isAnomalia,
                     picVelocidade: picMap.get(v.id) ?? null,
                 };
             });
 
-            // KPIs globais
-            const total = viagensEnriquecidas.length;
-            const atrasadas = viagensEnriquecidas.filter(v => v.atrasoChegadaMin > 0).length;
-            const criticas = viagensEnriquecidas.filter(v => v.nivelAlerta === "CRITICO").length;
+            // Separa viagens válidas (<= 10h) das anomalias (> 10h) para não distorcer os KPIs de SLA
+            const viagensValidas = viagensEnriquecidas.filter(v => v.nivelAlerta !== "ANOMALIA");
+            const anomalias = viagensEnriquecidas.filter(v => v.nivelAlerta === "ANOMALIA").length;
+
+            // KPIs globais (calculados apenas sobre viagens válidas <= 10h)
+            const total = viagensValidas.length;
+            const atrasadas = viagensValidas.filter(v => v.atrasoChegadaMin > 0).length;
+            const criticas = viagensValidas.filter(v => v.nivelAlerta === "CRITICO").length;
             const pontualidade = total > 0 ? Math.round(((total - atrasadas) / total) * 100) : 100;
-            const somaAtrasos = viagensEnriquecidas.reduce((acc, v) => acc + Math.max(v.atrasoChegadaMin, 0), 0);
+            const somaAtrasos = viagensValidas.reduce((acc, v) => acc + Math.max(v.atrasoChegadaMin, 0), 0);
             const mediaAtraso = atrasadas > 0 ? Math.round(somaAtrasos / atrasadas) : 0;
 
             // Distribuição por nível
@@ -801,11 +809,12 @@ export const viagemRouter = createTRPCRouter({
                 ATENCAO:  viagensEnriquecidas.filter(v => v.nivelAlerta === "ATENCAO").length,
                 ATRASADO: viagensEnriquecidas.filter(v => v.nivelAlerta === "ATRASADO").length,
                 CRITICO:  viagensEnriquecidas.filter(v => v.nivelAlerta === "CRITICO").length,
+                ANOMALIA: anomalias,
             };
 
-            // Ranking de atrasos por rota (top 10)
+            // Ranking de atrasos por rota (top 10 — apenas viagens válidas <= 24h)
             const rotaMap = new Map<string, { totalAtraso: number; count: number; atrasadas: number }>();
-            for (const v of viagensEnriquecidas) {
+            for (const v of viagensValidas) {
                 const rota = v.rotaDescricao;
                 const existing = rotaMap.get(rota) ?? { totalAtraso: 0, count: 0, atrasadas: 0 };
                 existing.count++;
@@ -826,7 +835,7 @@ export const viagemRouter = createTRPCRouter({
 
             return {
                 viagens: viagensEnriquecidas,
-                kpis: { total, atrasadas, criticas, pontualidade, mediaAtraso, somaAtrasos },
+                kpis: { total, atrasadas, criticas, anomalias, pontualidade, mediaAtraso, somaAtrasos },
                 distribuicao,
                 rankingRotas,
                 basesDisponiveis: todasBases,
@@ -884,10 +893,11 @@ export const viagemRouter = createTRPCRouter({
                 orderBy: { prevInicioReal: "asc" },
             });
 
-            // Classifica nível de atraso
-            type NivelAtraso = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO";
+            // Classifica nível de atraso (se > 10h / 600 min, separa como ANOMALIA para não distorcer o SLA)
+            type NivelAtraso = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO" | "ANOMALIA";
             function classificarAtraso(atrasoMin: number | null): NivelAtraso {
                 if (atrasoMin === null || atrasoMin < 10) return "PONTUAL";
+                if (atrasoMin > 600) return "ANOMALIA";
                 if (atrasoMin < 30) return "ATENCAO";
                 if (atrasoMin < 60) return "ATRASADO";
                 return "CRITICO";
@@ -1031,16 +1041,20 @@ export const viagemRouter = createTRPCRouter({
                 .sort(([a], [b]) => b.localeCompare(a))
                 .map(([chave, viagens]) => {
                     const { inicio, fim } = datasAgrupamento(chave);
+                    const anomaliasCount = viagens.filter(v => v.nivel === "ANOMALIA").length;
+                    const totalValidas = viagens.length - anomaliasCount;
                     return {
                         chave,
                         label: labelAgrupamento(chave),
                         dataInicio: inicio,
                         dataFim: fim,
-                        total: viagens.length,
+                        total: totalValidas,
+                        totalBruto: viagens.length,
                         pontual:  viagens.filter(v => v.nivel === "PONTUAL").length,
                         atencao:  viagens.filter(v => v.nivel === "ATENCAO").length,
                         atrasado: viagens.filter(v => v.nivel === "ATRASADO").length,
                         critico:  viagens.filter(v => v.nivel === "CRITICO").length,
+                        anomalia: anomaliasCount,
                         viagens,
                     };
                 });
@@ -1142,10 +1156,16 @@ export const viagemRouter = createTRPCRouter({
                 })
                 .filter((v): v is NonNullable<typeof v> => v !== null);
 
-            const total = logs.length;
-            if (total === 0) {
+            // Separa viagens válidas (<= 10h / 600 min) das anomalias (> 10h) para não distorcer os cálculos de SLA
+            const logsValidos = logs.filter((l) => l.deltaMinutos <= 600);
+            const logsAnomalias = logs.filter((l) => l.deltaMinutos > 600);
+            const total = logsValidos.length;
+            const totalComAnomalias = logs.length;
+
+            if (totalComAnomalias === 0) {
                 return {
                     totalViagens: 0,
+                    totalAnomalias: 0,
                     taxaPontualidade: 0,
                     atrasoMedioGeral: 0,
                     atrasoMedioAtrasados: 0,
@@ -1156,48 +1176,57 @@ export const viagemRouter = createTRPCRouter({
                         { faixa: "PONTUAL", label: "Pontual (<= 5 min)", count: 0, percent: 0, cor: "#10b981" },
                         { faixa: "LEVE", label: "Leve (6 - 15 min)", count: 0, percent: 0, cor: "#f59e0b" },
                         { faixa: "GRAVE", label: "Grave (16 - 30 min)", count: 0, percent: 0, cor: "#f97316" },
-                        { faixa: "CRITICO", label: "Crítico (> 30 min)", count: 0, percent: 0, cor: "#ef4444" },
+                        { faixa: "CRITICO", label: "Crítico (31 min - 10h)", count: 0, percent: 0, cor: "#ef4444" },
+                        { faixa: "ANOMALIA", label: "Anomalia (> 10h)", count: 0, percent: 0, cor: "#9333ea" },
                     ],
                     pioresRotas: [],
                     porTipoEvento: {
-                        saidas: { total: 0, taxaPontualidade: 0, atrasoMedio: 0 },
-                        chegadas: { total: 0, taxaPontualidade: 0, atrasoMedio: 0 },
+                        saidas: { total: 0, taxaPontualidade: 0, atrasoMedio: 0, anomalias: 0 },
+                        chegadas: { total: 0, taxaPontualidade: 0, atrasoMedio: 0, anomalias: 0 },
                     },
                     basesDisponiveis: todasBases,
                 };
             }
 
-            const pontuais = logs.filter((l) => l.deltaMinutos <= 5);
-            const atrasadas = logs.filter((l) => l.deltaMinutos > 5);
+            const pontuais = logsValidos.filter((l) => l.deltaMinutos <= 5);
+            const atrasadas = logsValidos.filter((l) => l.deltaMinutos > 5);
 
             const pontualCount = pontuais.length;
-            const leveCount = logs.filter((l) => l.deltaMinutos >= 6 && l.deltaMinutos <= 15).length;
-            const graveCount = logs.filter((l) => l.deltaMinutos >= 16 && l.deltaMinutos <= 30).length;
-            const criticoCount = logs.filter((l) => l.deltaMinutos > 30).length;
+            const leveCount = logsValidos.filter((l) => l.deltaMinutos >= 6 && l.deltaMinutos <= 15).length;
+            const graveCount = logsValidos.filter((l) => l.deltaMinutos >= 16 && l.deltaMinutos <= 30).length;
+            const criticoCount = logsValidos.filter((l) => l.deltaMinutos > 30 && l.deltaMinutos <= 600).length;
+            const anomaliaCount = logsAnomalias.length;
 
-            const taxaPontualidade = Number(((pontualCount / total) * 100).toFixed(1));
-            const atrasoMedioGeral = Math.round(logs.reduce((acc, l) => acc + Math.max(0, l.deltaMinutos), 0) / total);
+            const taxaPontualidade = total > 0 ? Number(((pontualCount / total) * 100).toFixed(1)) : 100;
+            const atrasoMedioGeral = total > 0 ? Math.round(logsValidos.reduce((acc, l) => acc + Math.max(0, l.deltaMinutos), 0) / total) : 0;
             const atrasoMedioAtrasados = atrasadas.length > 0 ? Math.round(atrasadas.reduce((acc, l) => acc + l.deltaMinutos, 0) / atrasadas.length) : 0;
-            const maiorAtraso = logs.length > 0 ? Math.max(0, ...logs.map((l) => l.deltaMinutos)) : 0;
+            const maiorAtraso = logsValidos.length > 0 ? Math.max(0, ...logsValidos.map((l) => l.deltaMinutos)) : 0;
 
             const distribuicao = [
-                { faixa: "PONTUAL", label: "Pontual (<= 5 min)", count: pontualCount, percent: Number(((pontualCount / total) * 100).toFixed(1)), cor: "#10b981" },
-                { faixa: "LEVE", label: "Leve (6 - 15 min)", count: leveCount, percent: Number(((leveCount / total) * 100).toFixed(1)), cor: "#f59e0b" },
-                { faixa: "GRAVE", label: "Grave (16 - 30 min)", count: graveCount, percent: Number(((graveCount / total) * 100).toFixed(1)), cor: "#f97316" },
-                { faixa: "CRITICO", label: "Crítico (> 30 min)", count: criticoCount, percent: Number(((criticoCount / total) * 100).toFixed(1)), cor: "#ef4444" },
+                { faixa: "PONTUAL", label: "Pontual (<= 5 min)", count: pontualCount, percent: total > 0 ? Number(((pontualCount / total) * 100).toFixed(1)) : 0, cor: "#10b981" },
+                { faixa: "LEVE", label: "Leve (6 - 15 min)", count: leveCount, percent: total > 0 ? Number(((leveCount / total) * 100).toFixed(1)) : 0, cor: "#f59e0b" },
+                { faixa: "GRAVE", label: "Grave (16 - 30 min)", count: graveCount, percent: total > 0 ? Number(((graveCount / total) * 100).toFixed(1)) : 0, cor: "#f97316" },
+                { faixa: "CRITICO", label: "Crítico (31 min - 10h)", count: criticoCount, percent: total > 0 ? Number(((criticoCount / total) * 100).toFixed(1)) : 0, cor: "#ef4444" },
+                { faixa: "ANOMALIA", label: "Anomalia (> 10h)", count: anomaliaCount, percent: totalComAnomalias > 0 ? Number(((anomaliaCount / totalComAnomalias) * 100).toFixed(1)) : 0, cor: "#9333ea" },
             ];
 
-            // Agrupar por rota
-            const rotasMap = new Map<string, typeof logs>();
+            // Agrupar por rota (usando apenas viagens válidas <= 10h para o cálculo de atraso médio e SLA, mas registrando anomalias)
+            const rotasMap = new Map<string, { validos: typeof logsValidos; anomalias: number }>();
             for (const log of logs) {
                 const rotaNome = log.rota || "Desconhecida";
-                const list = rotasMap.get(rotaNome) || [];
-                list.push(log);
-                rotasMap.set(rotaNome, list);
+                const entry = rotasMap.get(rotaNome) || { validos: [], anomalias: 0 };
+                if (log.deltaMinutos > 600) {
+                    entry.anomalias++;
+                } else {
+                    entry.validos.push(log);
+                }
+                rotasMap.set(rotaNome, entry);
             }
 
             const pioresRotas = Array.from(rotasMap.entries())
-                .map(([rota, rotaLogs]) => {
+                .filter(([, entry]) => entry.validos.length > 0)
+                .map(([rota, entry]) => {
+                    const rotaLogs = entry.validos;
                     const rTotal = rotaLogs.length;
                     const rPontuais = rotaLogs.filter((l) => l.deltaMinutos <= 5).length;
                     const rAtrasadas = rotaLogs.filter((l) => l.deltaMinutos > 5).length;
@@ -1211,6 +1240,7 @@ export const viagemRouter = createTRPCRouter({
                         total: rTotal,
                         pontuais: rPontuais,
                         atrasadas: rAtrasadas,
+                        anomalias: entry.anomalias,
                         taxaPontualidade: rTaxaPontualidade,
                         atrasoMedio: rAtrasoMedio,
                         piorAtraso: rPiorAtraso,
@@ -1220,22 +1250,26 @@ export const viagemRouter = createTRPCRouter({
                 .sort((a, b) => b.atrasoMedio - a.atrasoMedio || b.atrasadas - a.atrasadas)
                 .slice(0, 15);
 
-            // Breakdown por tipo de evento
+            // Breakdown por tipo de evento (excluindo anomalias > 10h do cálculo de média/SLA)
             const calcTipo = (tipo: "SAIDA" | "CHEGADA") => {
-                const filtered = logs
+                const allTipo = logs
                     .map((v) => (tipo === "SAIDA" ? v.deltaSaida : v.deltaChegada))
                     .filter((d): d is number => d !== null);
-                if (filtered.length === 0) return { total: 0, taxaPontualidade: 0, atrasoMedio: 0 };
+                const anomaliasTipo = allTipo.filter((d) => d > 600).length;
+                const filtered = allTipo.filter((d) => d <= 600);
+                if (filtered.length === 0) return { total: 0, taxaPontualidade: 0, atrasoMedio: 0, anomalias: anomaliasTipo };
                 const pt = filtered.filter((d) => d <= 5).length;
                 return {
                     total: filtered.length,
                     taxaPontualidade: Number(((pt / filtered.length) * 100).toFixed(1)),
                     atrasoMedio: Math.round(filtered.reduce((acc, d) => acc + Math.max(0, d), 0) / filtered.length),
+                    anomalias: anomaliasTipo,
                 };
             };
 
             return {
                 totalViagens: total,
+                totalAnomalias: anomaliaCount,
                 taxaPontualidade,
                 atrasoMedioGeral,
                 atrasoMedioAtrasados,
@@ -1311,7 +1345,7 @@ export const viagemRouter = createTRPCRouter({
                         dataRef = v.prevInicioReal;
                     }
 
-                    if (delta === null) return null;
+                    if (delta === null || delta > 600) return null;
                     return {
                         data: dataRef,
                         deltaMinutos: delta,
@@ -1409,7 +1443,7 @@ export const viagemRouter = createTRPCRouter({
                         dataRef = v.dataFimEfetivo ? v.prevFimReal : v.prevInicioReal;
                     }
 
-                    if (delta === null) return null;
+                    if (delta === null || delta > 600) return null;
 
                     return {
                         data: dataRef,
@@ -1609,6 +1643,8 @@ export const viagemRouter = createTRPCRouter({
                         }
                     }
 
+                    const isAnomalia = delta > 600 || (deltaSaida !== null && deltaSaida > 600) || (deltaChegada !== null && deltaChegada > 600);
+
                     return {
                         id: v.id,
                         motorista: v.motorista,
@@ -1623,6 +1659,7 @@ export const viagemRouter = createTRPCRouter({
                         deltaSaida,
                         deltaChegada,
                         delta,
+                        isAnomalia,
                         status: v.status,
                     };
                 })

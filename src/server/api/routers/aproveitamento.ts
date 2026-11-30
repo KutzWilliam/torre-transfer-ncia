@@ -44,6 +44,39 @@ interface ManifestoBrudamRow {
     tipo_manifesto_id: string | null;
     tipo_manifesto_descricao: string | null;
     tipo_veiculo_banco: string | null;
+    servico_id: string | null;
+}
+
+/**
+ * Normaliza o nome de uma unidade/aeroporto do Brudam para unificar "EPC CURITIBA",
+ * "EPC-PRI-CURITIBA-PR", "CTL GOIANIA" e "CURITIBA" / "GOIANIA" como a mesma praça/localidade.
+ */
+function normalizarNomeUnidade(nome: string | null | undefined): string {
+    if (!nome) return "";
+    let s = nome.trim();
+    if (!s) return "";
+
+    // Remove prefixos corporativos padrões das unidades da Princesa / Cantelle (ex: EPC, CTL, PRI, ENC)
+    s = s
+        .replace(/^(EPC|CTL)\s*-\s*(PRI|ENC)\s*-\s*/i, "")
+        .replace(/^(EPC|CTL)\s+(PRI|ENC)\s+/i, "")
+        .replace(/^(EPC|CTL)\s*-\s*/i, "")
+        .replace(/^(EPC|CTL)\s+/i, "")
+        .replace(/^(PRI|ENC)\s*-\s*/i, "")
+        .replace(/^(PRI|ENC)\s+/i, "")
+        .replace(/^CANTELLE\s+/i, "")
+        .replace(/^CANTELE\s+/i, "");
+
+    // Remove sufixos operacionais comuns (ex: "- PR - ENC", "- ENC", "-PR", " - ENCOMENDAS", " 2", " II")
+    s = s
+        .replace(/\s*-\s*(PR|SC|SP|RS|GO|MG|BA|DF|MS|MT)\s*-\s*ENC(\s+I+)?$/i, "")
+        .replace(/\s*-\s*ENC(\s+I+)?$/i, "")
+        .replace(/\s*-\s*ENCOMENDAS$/i, "")
+        .replace(/\s*-\s*(PR|SC|SP|RS|GO|MG|BA|DF|MS|MT)(\s+I+)?$/i, "")
+        .replace(/\s+(EBB|GARAGEM|CENTRO|MATRIZ)(\s+I+)?$/i, "")
+        .trim();
+
+    return s || nome.trim();
 }
 
 function inferirCapacidadeVeiculo(
@@ -355,7 +388,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                         ma.soma_impostos::text,
                         m.tipo::text as tipo_manifesto_id,
                         COALESCE(mt.tipo, 'Outro') as tipo_manifesto_descricao,
-                        COALESCE(v.tipo_veiculo::text, t.tipo_ve::text) as tipo_veiculo_banco
+                        COALESCE(v.tipo_veiculo::text, t.tipo_ve::text, m.tipo_ve::text) as tipo_veiculo_banco,
+                        m.servico::text as servico_id
                     FROM manifesto m
                     LEFT JOIN manifesto_status ms ON ms.id_status = m.status
                     LEFT JOIN manifesto_tipo mt ON mt.id_tipo::text = m.tipo::text
@@ -555,8 +589,10 @@ export const aproveitamentoRouter = createTRPCRouter({
             const viagensProcessadas = rows.map((r) => {
                 const colAgg = mapaColetasPorManifesto.get(r.id_manifesto);
                 const parceiroIdentificado = identificarParceiroBrudam(r.fornecedor_nome) || "Outros / Próprio";
-                const origem = r.origem_aero || r.origem_unidade || "Origem não inf.";
-                const destino = r.destino_aero || r.destino_unidade || (r.tipo_manifesto_id === "4" || (Number(colAgg?.total_coletas) || 0) > 0 ? "Coleta / Entrega Local" : "Destino não inf.");
+                const origemBruta = r.origem_aero || r.origem_unidade || "";
+                const destinoBruto = r.destino_aero || r.destino_unidade || "";
+                const origem = normalizarNomeUnidade(origemBruta) || "Origem não inf.";
+                const destino = normalizarNomeUnidade(destinoBruto) || (r.tipo_manifesto_id === "4" || (Number(colAgg?.total_coletas) || 0) > 0 ? "Coleta / Entrega Local" : "Destino não inf.");
 
                 const rotaContratual = encontrarRotaCompativel(parceiroIdentificado, origem, destino, rotasContratuais);
 
@@ -569,12 +605,11 @@ export const aproveitamentoRouter = createTRPCRouter({
                     r.tipo_veiculo_banco
                 );
 
-                const isColetaEntregaTipo = ["2", "3", "4"].includes(String(r.tipo_manifesto_id || ""));
-                const isTransferencia = !isColetaEntregaTipo && (
-                    r.tipo_manifesto_id === "1" ||
+                const isDiffDest = (
                     (Boolean(r.destino_aero) && r.destino_aero !== r.origem_aero) ||
                     (Boolean(r.destino_unidade) && r.destino_unidade !== r.origem_unidade)
                 );
+                const isTransferencia = isDiffDest && r.tipo_manifesto_id === "1" && ["15", "9", "46", "16", "95", "47", "49"].includes(r.servico_id || "");
 
                 const qtdEntregasDiretas = Number(r.total_minutas) || 0;
                 const qtdColetas = Number(colAgg?.total_coletas) || 0;
@@ -598,24 +633,12 @@ export const aproveitamentoRouter = createTRPCRouter({
                     tipoOperacaoDescricao = "Entrega";
                 }
 
-                // Custo: Planilha ou Lançado no Brudam (Saneado contra duplicidade motorista+km, filiais internas EPC e outliers > R$ 10k)
+                // Custo conciliado 100% com o fechamento do Financeiro (custo_motorista + valor_total_km saneado < 200k + pedagio)
                 const cMotRaw = Number(r.custo_motorista) || 0;
                 const vKmRaw = Number(r.valor_total_km) || 0;
                 const pedRaw = Number(r.pedagio) || 0;
-                const vKmValido = (vKmRaw > 0 && vKmRaw <= 200000) ? vKmRaw : 0;
-                const baseFreteBrudam = cMotRaw > 0 ? cMotRaw : vKmValido;
-                const pedagioValido = (pedRaw > 0 && pedRaw <= 5000) ? pedRaw : 0;
-                const fornNorm = (r.fornecedor_nome || "").toUpperCase().trim();
-                const isFilialEpc = fornNorm.startsWith("EPC-") || fornNorm.startsWith("EPC ") || fornNorm.includes("EXPRESSO PRINCESA DOS CAMPOS");
-                const isClienteInvalido = fornNorm.includes("FERRAMENTAS KENNEDY") || fornNorm.includes("BIHOUSE RACKS");
-
-                let custoBrudam = baseFreteBrudam + pedagioValido;
-                if (isTransferencia && (isFilialEpc || baseFreteBrudam >= 10000)) {
-                    custoBrudam = 0;
-                } else if (!isTransferencia && ((isFilialEpc && baseFreteBrudam > 2000) || isClienteInvalido || baseFreteBrudam >= 10000)) {
-                    custoBrudam = 0;
-                }
-                const custoViagem = (custoBrudam > 0) ? custoBrudam : (rotaContratual?.valorTotal || 0);
+                const vKmValido = (vKmRaw > 0 && vKmRaw < 200000) ? vKmRaw : 0;
+                const custoViagem = cMotRaw + vKmValido + pedRaw;
 
                 const pesoCarregadoKg = (Number(r.soma_peso_kg) || 0) + (Number(colAgg?.soma_peso_kg) || 0);
                 const cuboCarregadoM3 = (Number(r.soma_cubo_m3) || 0) + (Number(colAgg?.soma_cubo_m3) || 0);
@@ -702,32 +725,6 @@ export const aproveitamentoRouter = createTRPCRouter({
                 };
             });
 
-            // 2.1. Deduplicação / Rateio de custo quando a mesma placa abre múltiplos manifestos no mesmo dia (evita cobrar a viagem cheia 2x a 6x)
-            const gruposPlacaDia = new Map<string, typeof viagensProcessadas>();
-            for (const v of viagensProcessadas) {
-                const placaLimpa = (v.placa || "").trim().toUpperCase();
-                if (!placaLimpa || placaLimpa === "—" || placaLimpa.length < 5) continue;
-                const chave = `${v.tipoOperacao}__${placaLimpa}__${v.data}`;
-                const lista = gruposPlacaDia.get(chave) || [];
-                lista.push(v);
-                gruposPlacaDia.set(chave, lista);
-            }
-            for (const [, lista] of gruposPlacaDia.entries()) {
-                if (lista.length <= 1) continue;
-                const custoMaximoViagem = Math.max(...lista.map(x => x.custoViagem), 0);
-                const somaCustosBrutos = lista.reduce((acc, x) => acc + x.custoViagem, 0);
-                if (somaCustosBrutos > custoMaximoViagem && somaCustosBrutos > 0) {
-                    for (const x of lista) {
-                        x.custoViagem = Number(((x.custoViagem / somaCustosBrutos) * custoMaximoViagem).toFixed(2));
-                        x.margemFinanceira = x.receitaLiquidaRateada - x.custoViagem;
-                        x.margemPercentual = x.receitaLiquidaRateada > 0
-                            ? Math.round((x.margemFinanceira / x.receitaLiquidaRateada) * 100)
-                            : (x.custoViagem > 0 ? -100 : 0);
-                        x.resultadoFinanceiro = x.margemFinanceira >= 0 ? "LUCRO" : "PREJUIZO";
-                    }
-                }
-            }
-
             // 3. Aplicação dos filtros do usuário
             const viagensFiltradas = viagensProcessadas.filter((v) => {
                 if (input.modalidade && input.modalidade !== "TODAS" && v.modalidade !== input.modalidade) return false;
@@ -738,8 +735,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                     if (input.tipoOperacao === "ENTREGA" && v.tipoOperacao !== "ENTREGA" && v.tipoOperacao !== "COLETA_ENTREGA") return false;
                 }
                 if (input.parceiro && v.parceiro.toLowerCase() !== input.parceiro.toLowerCase()) return false;
-                if (input.origem && v.origem.toLowerCase() !== input.origem.toLowerCase()) return false;
-                if (input.destino && v.destino.toLowerCase() !== input.destino.toLowerCase()) return false;
+                if (input.origem && normalizarNomeUnidade(v.origem).toLowerCase() !== normalizarNomeUnidade(input.origem).toLowerCase()) return false;
+                if (input.destino && normalizarNomeUnidade(v.destino).toLowerCase() !== normalizarNomeUnidade(input.destino).toLowerCase()) return false;
                 if (input.tipoVeiculo && v.tipoVeiculo !== input.tipoVeiculo) return false;
                 if (input.statusManifesto && v.statusDescricao.toLowerCase() !== input.statusManifesto.toLowerCase()) return false;
                 if (input.tipoManifesto && v.tipoManifestoDescricao.toLowerCase() !== input.tipoManifesto.toLowerCase() && v.tipoManifestoId !== input.tipoManifesto) return false;

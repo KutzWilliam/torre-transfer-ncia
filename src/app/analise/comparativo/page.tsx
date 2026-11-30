@@ -17,7 +17,7 @@ import { keepPreviousData } from "@tanstack/react-query";
 import { TruckLoader } from "@/components/TruckLoader";
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
-type NivelAtraso = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO";
+type NivelAtraso = "PONTUAL" | "ATENCAO" | "ATRASADO" | "CRITICO" | "ANOMALIA";
 
 type ViagemDetalhe = {
   id: string;
@@ -43,6 +43,7 @@ type Periodo = {
   atencao: number;
   atrasado: number;
   critico: number;
+  anomalia?: number;
   viagens: ViagemDetalhe[];
 };
 
@@ -51,7 +52,8 @@ const NIVEL: Record<NivelAtraso, { label: string; bg: string; text: string; bar:
   PONTUAL:  { label: "Pontual",  bg: "bg-emerald-50", text: "text-emerald-700", bar: "bg-emerald-500", border: "border-emerald-200", faixa: "< 10 min" },
   ATENCAO:  { label: "Atenção",  bg: "bg-amber-50",   text: "text-amber-700",   bar: "bg-amber-400",   border: "border-amber-200",   faixa: "10–29 min" },
   ATRASADO: { label: "Atrasado", bg: "bg-orange-50",  text: "text-orange-700",  bar: "bg-orange-500",  border: "border-orange-200",  faixa: "30–59 min" },
-  CRITICO:  { label: "Crítico",  bg: "bg-red-50",     text: "text-red-700",     bar: "bg-red-500",     border: "border-red-200",     faixa: "≥ 60 min" },
+  CRITICO:  { label: "Crítico",  bg: "bg-red-50",     text: "text-red-700",     bar: "bg-red-500",     border: "border-red-200",     faixa: "60 min–10h" },
+  ANOMALIA: { label: "Anomalia", bg: "bg-purple-50",  text: "text-purple-700",  bar: "bg-purple-600",  border: "border-purple-200",  faixa: "> 10 horas" },
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -252,7 +254,8 @@ function TabelaPeriodos({
               <th className="px-4 py-3 text-center font-bold text-amber-500 uppercase text-[10px] tracking-wider">Atenção</th>
               <th className="px-4 py-3 text-center font-bold text-orange-500 uppercase text-[10px] tracking-wider">Atrasado</th>
               <th className="px-4 py-3 text-center font-bold text-red-600 uppercase text-[10px] tracking-wider">Crítico</th>
-              <th className="px-4 py-3 text-center font-bold text-slate-500 uppercase text-[10px] tracking-wider">Total</th>
+              <th className="px-4 py-3 text-center font-bold text-purple-600 uppercase text-[10px] tracking-wider">Anomalia (&gt;10h)</th>
+              <th className="px-4 py-3 text-center font-bold text-slate-500 uppercase text-[10px] tracking-wider">Total Válido</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -261,14 +264,18 @@ function TabelaPeriodos({
               const pctPontual = periodo.total > 0 ? Math.round((periodo.pontual / periodo.total) * 100) : 100;
               
               // Agrupar viagens do período por rota
-              const rotasMap = new Map<string, { total: number; pontual: number; atencao: number; atrasado: number; critico: number }>();
+              const rotasMap = new Map<string, { total: number; pontual: number; atencao: number; atrasado: number; critico: number; anomalia: number }>();
               periodo.viagens.forEach(v => {
-                const r = rotasMap.get(v.rotaDescricao) ?? { total: 0, pontual: 0, atencao: 0, atrasado: 0, critico: 0 };
-                r.total++;
-                if (v.nivel === "PONTUAL") r.pontual++;
-                else if (v.nivel === "ATENCAO") r.atencao++;
-                else if (v.nivel === "ATRASADO") r.atrasado++;
-                else if (v.nivel === "CRITICO") r.critico++;
+                const r = rotasMap.get(v.rotaDescricao) ?? { total: 0, pontual: 0, atencao: 0, atrasado: 0, critico: 0, anomalia: 0 };
+                if (v.nivel === "ANOMALIA") {
+                  r.anomalia++;
+                } else {
+                  r.total++;
+                  if (v.nivel === "PONTUAL") r.pontual++;
+                  else if (v.nivel === "ATENCAO") r.atencao++;
+                  else if (v.nivel === "ATRASADO") r.atrasado++;
+                  else if (v.nivel === "CRITICO") r.critico++;
+                }
                 rotasMap.set(v.rotaDescricao, r);
               });
 
@@ -339,11 +346,20 @@ function TabelaPeriodos({
                         {periodo.critico}
                       </button>
                     </td>
+                    <td className="px-4 py-3 text-center">
+                      <button 
+                        onClick={() => (periodo.anomalia ?? 0) > 0 && onDrillDown(periodo, "ANOMALIA")}
+                        disabled={(periodo.anomalia ?? 0) === 0}
+                        className={`w-12 h-8 rounded-lg font-bold text-sm mx-auto flex items-center justify-center transition-all ${(periodo.anomalia ?? 0) > 0 ? "bg-purple-50 text-purple-700 hover:bg-purple-100 hover:shadow-sm" : "text-slate-300 cursor-not-allowed"}`}
+                      >
+                        {periodo.anomalia ?? 0}
+                      </button>
+                    </td>
                     <td className="px-4 py-3 text-center font-bold text-slate-700">{periodo.total}</td>
                   </tr>
                   {isExpanded && (
                     <tr>
-                      <td colSpan={8} className="p-0 border-b-2 border-slate-200">
+                      <td colSpan={9} className="p-0 border-b-2 border-slate-200">
                         <div className="bg-slate-50/50 px-6 py-5 shadow-inner">
                           <div className="max-w-4xl">
                             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-2">
@@ -358,13 +374,14 @@ function TabelaPeriodos({
                                     <th className="px-3 py-2.5 text-center font-bold text-slate-600">Atenção</th>
                                     <th className="px-3 py-2.5 text-center font-bold text-slate-600">Atrasado</th>
                                     <th className="px-3 py-2.5 text-center font-bold text-slate-600">Crítico</th>
-                                    <th className="px-3 py-2.5 text-center font-bold text-slate-600">Total</th>
+                                    <th className="px-3 py-2.5 text-center font-bold text-purple-700">Anomalia</th>
+                                    <th className="px-3 py-2.5 text-center font-bold text-slate-600">Total Válido</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
                                   {rotasAgrupadas.length === 0 ? (
                                     <tr>
-                                      <td colSpan={6} className="px-4 py-6 text-center text-slate-400">Nenhuma viagem nesta semana.</td>
+                                      <td colSpan={7} className="px-4 py-6 text-center text-slate-400">Nenhuma viagem nesta semana.</td>
                                     </tr>
                                   ) : rotasAgrupadas.map(r => (
                                     <tr key={r.rota} className="hover:bg-slate-50/80 transition-colors">
@@ -403,6 +420,15 @@ function TabelaPeriodos({
                                           className={`w-full font-semibold ${r.critico > 0 ? "text-red-600 hover:text-red-800 hover:underline" : "text-slate-300 cursor-not-allowed"}`}
                                         >
                                           {r.critico > 0 ? r.critico : "-"}
+                                        </button>
+                                      </td>
+                                      <td className="px-3 py-2.5 text-center">
+                                        <button 
+                                          onClick={() => r.anomalia > 0 && onDrillDown(periodo, "ANOMALIA", r.rota)}
+                                          disabled={r.anomalia === 0}
+                                          className={`w-full font-semibold ${r.anomalia > 0 ? "text-purple-600 hover:text-purple-800 hover:underline" : "text-slate-300 cursor-not-allowed"}`}
+                                        >
+                                          {r.anomalia > 0 ? r.anomalia : "-"}
                                         </button>
                                       </td>
                                       <td className="px-3 py-2.5 text-center font-bold text-slate-600 bg-slate-50/50">{r.total}</td>
@@ -490,8 +516,9 @@ export default function ComparativoPage() {
         atencao: acc.atencao + p.atencao,
         atrasado: acc.atrasado + p.atrasado,
         critico: acc.critico + p.critico,
+        anomalia: acc.anomalia + (p.anomalia ?? 0),
       }),
-      { total: 0, pontual: 0, atencao: 0, atrasado: 0, critico: 0 }
+      { total: 0, pontual: 0, atencao: 0, atrasado: 0, critico: 0, anomalia: 0 }
     );
   }, [periodosFiltrados]);
 
@@ -651,13 +678,14 @@ export default function ComparativoPage() {
           <>
             {/* ── Totais Globais ── */}
             {totais && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
                 {[
-                  { label: "Total de Viagens", value: totais.total, color: "text-slate-900", sub: "no período" },
-                  { label: "Pontuais", value: totais.pontual, color: "text-emerald-600", sub: `${totais.total > 0 ? Math.round((totais.pontual / totais.total) * 100) : 0}% do total` },
+                  { label: "Viagens Válidas", value: totais.total, color: "text-slate-900", sub: "base do SLA (≤ 10h)" },
+                  { label: "Pontuais", value: totais.pontual, color: "text-emerald-600", sub: `${totais.total > 0 ? Math.round((totais.pontual / totais.total) * 100) : 0}% das válidas` },
                   { label: "Atenção", value: totais.atencao, color: "text-amber-500", sub: "10–29 min" },
                   { label: "Atrasadas", value: totais.atrasado, color: "text-orange-500", sub: "30–59 min" },
-                  { label: "Críticas", value: totais.critico, color: "text-red-600", sub: "≥ 60 min" },
+                  { label: "Críticas", value: totais.critico, color: "text-red-600", sub: "60 min–10h" },
+                  { label: "Anomalias (> 10h)", value: totais.anomalia, color: "text-purple-600", sub: "isoladas do SLA" },
                 ].map((kpi) => (
                   <div key={kpi.label} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
                     <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">{kpi.label}</p>
@@ -670,7 +698,7 @@ export default function ComparativoPage() {
 
             {/* ── Legenda ── */}
             <div className="flex flex-wrap gap-3 text-xs">
-              {(["CRITICO", "ATRASADO", "ATENCAO", "PONTUAL"] as NivelAtraso[]).map((n) => (
+              {(["ANOMALIA", "CRITICO", "ATRASADO", "ATENCAO", "PONTUAL"] as NivelAtraso[]).map((n) => (
                 <div key={n} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border ${NIVEL[n].border} ${NIVEL[n].bg}`}>
                   <span className={`h-2 w-2 rounded-full ${NIVEL[n].bar}`} />
                   <span className={`font-semibold ${NIVEL[n].text}`}>{NIVEL[n].label}</span>

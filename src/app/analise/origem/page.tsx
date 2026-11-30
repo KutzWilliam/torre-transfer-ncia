@@ -392,14 +392,19 @@ export default function AnaliseOrigemPage() {
                   </div>
                 </div>
 
-                {/* Card 4: Pior Caso */}
+                {/* Card 4: Anomalias Isoladas (> 10h) e Pior Caso Válido */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 border-t-4 border-t-purple-500 transition-transform hover:-translate-y-0.5">
-                  <div className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">MAIOR ATRASO REGISTRADO</div>
+                  <div className="flex justify-between items-center">
+                    <div className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">ANOMALIAS (&gt; 10H)</div>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                      Isoladas do SLA
+                    </span>
+                  </div>
                   <div className="text-4xl font-extrabold text-purple-600 mt-2 tabular-nums">
-                    {formatarMinutosHoras(analitico.maiorAtraso)}
+                    {analitico.totalAnomalias ?? 0}
                   </div>
                   <div className="text-xs text-slate-500 mt-1">
-                    Pico máximo de desvio no período
+                    Maior atraso válido (≤10h): <strong>{formatarMinutosHoras(analitico.maiorAtraso)}</strong>
                   </div>
                 </div>
               </div>
@@ -407,9 +412,9 @@ export default function AnaliseOrigemPage() {
               {/* Distribuição por Faixa de Atraso */}
               <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5">
                 <div className="text-xs font-bold text-slate-500 mb-3 uppercase tracking-wider">
-                  Distribuição das Viagens por Nível de Severidade
+                  Distribuição das Viagens por Nível de Severidade (Anomalias &gt; 10h Separadas do SLA)
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
                   {analitico.distribuicao.map((f) => (
                     <div
                       key={f.faixa}
@@ -903,9 +908,9 @@ export default function AnaliseOrigemPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {viagensModalFiltradas.map((v) => {
+                        const isAnomalia = v.delta > 600;
                         const pontual = v.delta <= 5;
-                        const grave = v.delta > 30;
-                        const leve = v.delta > 5 && v.delta <= 30;
+                        const grave = v.delta > 30 && !isAnomalia;
 
                         return (
                           <tr key={v.id} className="hover:bg-slate-50/80 transition-colors">
@@ -957,14 +962,18 @@ export default function AnaliseOrigemPage() {
                             <td className="px-3.5 py-3 whitespace-nowrap text-center">
                               <span
                                 className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold ${
-                                  pontual
+                                  isAnomalia
+                                    ? "bg-purple-50 text-purple-700 border border-purple-200"
+                                    : pontual
                                     ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                                     : grave
                                     ? "bg-red-50 text-red-700 border border-red-200"
                                     : "bg-amber-50 text-amber-700 border border-amber-200"
                                 }`}
                               >
-                                {v.delta <= 0
+                                {isAnomalia
+                                  ? `⚠️ Anomalia (+${formatarMinutosHoras(v.delta)})`
+                                  : v.delta <= 0
                                   ? "Pontual (Adiantado)"
                                   : v.delta <= 5
                                   ? "Pontual (≤5min)"
