@@ -436,6 +436,8 @@ export default function AproveitamentoFrotaPage() {
                 receitaLiquidaTotal,
                 lucroTotal,
                 margemPct: receitaLiquidaTotal > 0 ? r1((lucroTotal / receitaLiquidaTotal) * 100) : 0,
+                temAnomaliaCusto: viagens.some((x) => x.temAnomaliaCusto),
+                qtdAnomaliasCusto: viagens.filter((x) => x.temAnomaliaCusto).length,
             };
         });
 
@@ -473,6 +475,7 @@ export default function AproveitamentoFrotaPage() {
                 "Gargalo": v.gargalo,
                 "Nível Ocupação": v.nivelOcupacao,
                 "Custo Pago Parceiro (R$)": v.custoViagem,
+                "Anomalia de Custo ERP": v.temAnomaliaCusto ? (v.motivoAnomaliaCusto || "Sim (Saneado)") : "Não",
                 "Receita Bruta Rateada (R$)": v.receitaRateada,
                 "Custos Pontas Coleta/Entrega/Seg/Imp (R$)": v.custoPontasRateado,
                 "Receita Líquida Real (R$)": v.receitaLiquidaRateada,
@@ -962,21 +965,26 @@ export default function AproveitamentoFrotaPage() {
                 ) : data ? (
                     <div className={`space-y-6 transition-opacity duration-200 ${isFetching ? "opacity-50 pointer-events-none" : "opacity-100"}`}>
                         {/* ── Banner de Proteção contra Anomalias Operacionais ── */}
-                        {data.kpis.totalAnomaliasVolume > 0 && (
+                        {(data.kpis.totalAnomaliasVolume > 0 || (data.kpis.totalAnomaliasCusto ?? 0) > 0) && (
                             <div className="bg-amber-50/90 border border-amber-300 rounded-2xl p-4 flex items-start gap-3 text-amber-900 shadow-sm animate-in fade-in">
                                 <span className="text-xl mt-0.5">🛡️</span>
                                 <div className="flex-1 text-xs space-y-1">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                         <p className="font-extrabold text-amber-950 text-sm">
-                                            Proteção contra Anomalias do ERP Ativa ({data.kpis.totalAnomaliasVolume} viagem(ns) saneada(s))
+                                            Proteção contra Anomalias do ERP Ativa (
+                                            {[
+                                                data.kpis.totalAnomaliasVolume > 0 ? `${data.kpis.totalAnomaliasVolume} viagem(ns) com volume ajustado` : null,
+                                                (data.kpis.totalAnomaliasCusto ?? 0) > 0 ? `${data.kpis.totalAnomaliasCusto} viagem(ns) com custo aberrante saneado` : null,
+                                            ].filter(Boolean).join(" • ")}
+                                            )
                                         </p>
                                         <span className="px-2 py-0.5 bg-amber-200/80 text-amber-900 font-bold rounded-full text-[10px]">
                                             KPIs Blindados
                                         </span>
                                     </div>
                                     <p className="text-amber-800 leading-relaxed">
-                                        Identificamos viagens com valores operacionais aberrantes lançados no ERP Brudam (ex: minutas com cubagem na casa das centenas de milhares de m³ ou capacidades dummy de veículos).
-                                        O sistema saneou esses valores automaticamente para a capacidade física real da frota, garantindo que os KPIs médios e o ranking de parceiros permaneçam 100% íntegros.
+                                        Identificamos viagens com valores operacionais aberrantes lançados no ERP Brudam (ex: pedágios/custos de pontas na casa dos bilhões ou trilhões, minutas com cubagem irreal ou capacidades dummy de veículos).
+                                        O sistema isolou e saneou esses valores automaticamente para preservar a integridade dos KPIs médios, do custo total de parceiros e do ranking de rentabilidade.
                                     </p>
                                 </div>
                             </div>
@@ -1297,7 +1305,19 @@ export default function AproveitamentoFrotaPage() {
                                                                     </div>
                                                                 </div>
                                                             </td>
-                                                            <td className="px-4 py-3 whitespace-nowrap text-slate-700 font-medium">{fmtMoeda(vei.custoTotal)}</td>
+                                                            <td className="px-4 py-3 whitespace-nowrap text-slate-700 font-medium">
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <span>{fmtMoeda(vei.custoTotal)}</span>
+                                                                    {vei.temAnomaliaCusto && (
+                                                                        <span
+                                                                            className="cursor-help px-1.5 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300"
+                                                                            title={`${vei.qtdAnomaliasCusto} viagem(ns) deste veículo teve valor aberrante de custo/pedágio/pontas no ERP Brudam saneado automaticamente.`}
+                                                                        >
+                                                                            ⚠️ Ajustado
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </td>
                                                             <td className="px-4 py-3 whitespace-nowrap">
                                                                 <p className="font-bold text-emerald-700">{fmtMoeda(vei.receitaLiquidaTotal)}</p>
                                                             </td>
@@ -1408,7 +1428,19 @@ export default function AproveitamentoFrotaPage() {
                                                                                                         {v.gargalo === "PESO" ? "⚖️ Peso" : "📦 Volume"}
                                                                                                     </span>
                                                                                                 </td>
-                                                                                                <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">{fmtMoeda(v.custoViagem)}</td>
+                                                                                                <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">
+                                                                                                    <div className="flex items-center gap-1.5">
+                                                                        <span>{fmtMoeda(v.custoViagem)}</span>
+                                                                        {v.temAnomaliaCusto && (
+                                                                            <span
+                                                                                className="cursor-help px-1.5 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300"
+                                                                                title={`Erro de digitação no ERP Brudam (${v.motivoAnomaliaCusto}). Valor anômalo zerado para proteger os KPIs; custo válido considerado: ${fmtMoeda(v.custoViagem)}.`}
+                                                                            >
+                                                                                ⚠️ Custo ERP
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </td>
                                                                                                 <td className="px-3 py-2 whitespace-nowrap">
                                                                                                     <p className="font-bold text-emerald-700">{fmtMoeda(v.receitaLiquidaRateada)}</p>
                                                                                                     <p className="text-[10px] text-gray-400">Bruto: {fmtMoeda(v.receitaRateada)}</p>
@@ -1789,7 +1821,19 @@ export default function AproveitamentoFrotaPage() {
                                                                 )}
                                                             </td>
                                                             <td className="px-2 py-2 whitespace-nowrap text-right text-slate-700 font-medium">{fmtMoeda(m.custoTransf)}</td>
-                                                            <td className="px-2 py-2 whitespace-nowrap text-right text-slate-500">{fmtMoeda(m.seguro + m.coletaCusto + m.entregaCusto)}</td>
+                                                            <td className="px-2 py-2 whitespace-nowrap text-right text-slate-500">
+                                                                <div className="inline-flex items-center justify-end gap-1">
+                                                                    <span>{fmtMoeda(m.seguro + m.coletaCusto + m.entregaCusto)}</span>
+                                                                    {m.anomaliaCusto && (
+                                                                        <span
+                                                                            className="cursor-help px-1 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300"
+                                                                            title={`Anomalia de custo no ERP Brudam: valor bruto original de pontas/seguro constava como ${fmtMoeda(m.pontasCustoOriginal)}. Saneado automaticamente.`}
+                                                                        >
+                                                                            ⚠️
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </td>
                                                             <td className="px-2 py-2 whitespace-nowrap text-right text-slate-500">{fmtMoeda(m.imposto)}</td>
                                                             <td className={`px-2.5 py-2 whitespace-nowrap text-right ${corRes}`}>
                                                                 {m.resultadoLucro >= 0 ? "+" : ""}{fmtMoeda(m.resultadoLucro)}

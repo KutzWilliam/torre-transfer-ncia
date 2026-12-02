@@ -50,6 +50,58 @@ interface ManifestoBrudamRow {
     tipo_manifesto_descricao: string | null;
     tipo_veiculo_banco: string | null;
     servico_id: string | null;
+    tem_anomalia_custo_pontas: boolean | null;
+}
+
+const LIMITE_CUSTO_MOTORISTA = 100_000;
+const LIMITE_VALOR_KM = 100_000;
+const LIMITE_PEDAGIO = 5_000;
+const LIMITE_PONTA_MINUTA = 50_000;
+const LIMITE_FRETE_MINUTA = 500_000;
+
+function sanearCustoManifesto(
+    rawCustoMotorista: string | number | null | undefined,
+    rawValorTotalKm: string | number | null | undefined,
+    rawPedagio: string | number | null | undefined
+) {
+    const cMotRaw = Number(rawCustoMotorista) || 0;
+    const vKmRaw = Number(rawValorTotalKm) || 0;
+    const pedRaw = Number(rawPedagio) || 0;
+
+    const cMotAnomalo = cMotRaw < 0 || cMotRaw > LIMITE_CUSTO_MOTORISTA;
+    const vKmAnomalo = vKmRaw < 0 || vKmRaw > LIMITE_VALOR_KM;
+    const pedAnomalo = pedRaw < 0 || pedRaw > LIMITE_PEDAGIO;
+
+    const cMotValido = cMotAnomalo ? 0 : cMotRaw;
+    const vKmValido = vKmAnomalo ? 0 : vKmRaw;
+    const pedValido = pedAnomalo ? 0 : pedRaw;
+
+    const motivosAnomaliaCusto: string[] = [];
+    if (cMotAnomalo) {
+        motivosAnomaliaCusto.push(
+            `Custo motorista ERP (${cMotRaw.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})`
+        );
+    }
+    if (vKmAnomalo) {
+        motivosAnomaliaCusto.push(
+            `Valor KM ERP (${vKmRaw.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})`
+        );
+    }
+    if (pedAnomalo) {
+        motivosAnomaliaCusto.push(
+            `Pedágio ERP (${pedRaw.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})`
+        );
+    }
+
+    return {
+        custoViagem: cMotValido + vKmValido + pedValido,
+        custoViagemBruto: cMotRaw + vKmRaw + pedRaw,
+        cMotValido,
+        vKmValido,
+        pedValido,
+        temAnomaliaCusto: cMotAnomalo || vKmAnomalo || pedAnomalo,
+        motivosAnomaliaCusto,
+    };
 }
 
 /**
@@ -285,6 +337,7 @@ interface ColetaManifestoAggRow {
     soma_custo_entrega: string;
     soma_custo_seguro: string;
     soma_impostos: string;
+    tem_anomalia_custo_pontas: boolean | null;
 }
 
 export const aproveitamentoRouter = createTRPCRouter({
@@ -414,12 +467,18 @@ export const aproveitamentoRouter = createTRPCRouter({
                             ), 0) as soma_cubo_m3_bruto,
                             COALESCE(SUM(mn.total_volumes), 0) as soma_volumes,
                             COALESCE(SUM(CASE WHEN mn.total_nf_valor > 100000000 THEN 0 ELSE mn.total_nf_valor END), 0) as soma_nf_valor,
-                            COALESCE(SUM(mn.frete_total), 0) as soma_frete_bruto,
-                            COALESCE(SUM(mn.frete_total / GREATEST(rm.total_trechos, 1)), 0) as soma_frete_rateado,
-                            COALESCE(SUM(COALESCE(mn.coleta_custo, 0) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_coleta,
-                            COALESCE(SUM(COALESCE(mn.entrega_custo, 0) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_entrega,
-                            COALESCE(SUM((COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_seguro,
-                            COALESCE(SUM((COALESCE(mn.frete_total, 0) * 0.0925) / GREATEST(rm.total_trechos, 1)), 0) as soma_impostos
+                            COALESCE(SUM(CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END), 0) as soma_frete_bruto,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END) / GREATEST(rm.total_trechos, 1)), 0) as soma_frete_rateado,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.coleta_custo, 0) > 0 AND mn.coleta_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.coleta_custo ELSE 0 END) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_coleta,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.entrega_custo, 0) > 0 AND mn.entrega_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.entrega_custo ELSE 0 END) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_entrega,
+                            COALESCE(SUM((CASE WHEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > 0 AND (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) <= ${LIMITE_PONTA_MINUTA} THEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) ELSE 0 END) / GREATEST(rm.total_trechos, 1)), 0) as soma_custo_seguro,
+                            COALESCE(SUM(((CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END) * 0.0925) / GREATEST(rm.total_trechos, 1)), 0) as soma_impostos,
+                            BOOL_OR(
+                                COALESCE(mn.coleta_custo, 0) < 0 OR COALESCE(mn.coleta_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                                OR COALESCE(mn.entrega_custo, 0) < 0 OR COALESCE(mn.entrega_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                                OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) < 0 OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > ${LIMITE_PONTA_MINUTA}
+                                OR COALESCE(mn.frete_total, 0) < 0 OR COALESCE(mn.frete_total, 0) > ${LIMITE_FRETE_MINUTA}
+                            ) as tem_anomalia_custo_pontas
                         FROM manifesto_list ml
                         JOIN manifestos_filtrados mf ON mf.id_manifesto = ml.id_manifesto
                         JOIN minuta mn ON mn.id_minuta = ml.minuta
@@ -465,7 +524,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                         m.tipo::text as tipo_manifesto_id,
                         COALESCE(mt.tipo, 'Outro') as tipo_manifesto_descricao,
                         COALESCE(v.tipo_veiculo::text, t.tipo_ve::text, m.tipo_ve::text) as tipo_veiculo_banco,
-                        m.servico::text as servico_id
+                        m.servico::text as servico_id,
+                        COALESCE(ma.tem_anomalia_custo_pontas, false) as tem_anomalia_custo_pontas
                     FROM manifesto m
                     LEFT JOIN manifesto_status ms ON ms.id_status = m.status
                     LEFT JOIN manifesto_tipo mt ON mt.id_tipo::text = m.tipo::text
@@ -563,12 +623,18 @@ export const aproveitamentoRouter = createTRPCRouter({
                             ), 0) as mds_cubo_m3_bruto,
                             COALESCE(SUM(mn.total_volumes), 0) as mds_volumes,
                             COALESCE(SUM(CASE WHEN mn.total_nf_valor > 100000000 THEN 0 ELSE mn.total_nf_valor END), 0) as mds_nf_valor,
-                            COALESCE(SUM(mn.frete_total), 0) as mds_frete_bruto,
-                            COALESCE(SUM(mn.frete_total / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_frete_rateado,
-                            COALESCE(SUM(COALESCE(mn.coleta_custo, 0) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_coleta,
-                            COALESCE(SUM(COALESCE(mn.entrega_custo, 0) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_entrega,
-                            COALESCE(SUM((COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_seguro,
-                            COALESCE(SUM((COALESCE(mn.frete_total, 0) * 0.0925) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_impostos
+                            COALESCE(SUM(CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END), 0) as mds_frete_bruto,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_frete_rateado,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.coleta_custo, 0) > 0 AND mn.coleta_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.coleta_custo ELSE 0 END) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_coleta,
+                            COALESCE(SUM((CASE WHEN COALESCE(mn.entrega_custo, 0) > 0 AND mn.entrega_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.entrega_custo ELSE 0 END) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_entrega,
+                            COALESCE(SUM((CASE WHEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > 0 AND (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) <= ${LIMITE_PONTA_MINUTA} THEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) ELSE 0 END) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_custo_seguro,
+                            COALESCE(SUM(((CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total ELSE 0 END) * 0.0925) / GREATEST(COALESCE(rm.total_trechos, 0) + COALESCE(rc.total_manif_coleta, 1), 1)), 0) as mds_impostos,
+                            BOOL_OR(
+                                COALESCE(mn.coleta_custo, 0) < 0 OR COALESCE(mn.coleta_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                                OR COALESCE(mn.entrega_custo, 0) < 0 OR COALESCE(mn.entrega_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                                OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) < 0 OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > ${LIMITE_PONTA_MINUTA}
+                                OR COALESCE(mn.frete_total, 0) < 0 OR COALESCE(mn.frete_total, 0) > ${LIMITE_FRETE_MINUTA}
+                            ) as tem_anomalia_custo_pontas
                         FROM minutas_de_coletas mc
                         JOIN minuta mn ON mn.id_minuta = mc.id_minuta
                         LEFT JOIN rateio_minuta_coleta rm ON rm.minuta = mn.id_minuta
@@ -605,7 +671,11 @@ export const aproveitamentoRouter = createTRPCRouter({
                         COALESCE(SUM(COALESCE(cma.mds_custo_coleta, 0)), 0)::text as soma_custo_coleta,
                         COALESCE(SUM(COALESCE(cma.mds_custo_entrega, 0)), 0)::text as soma_custo_entrega,
                         COALESCE(SUM(COALESCE(cma.mds_custo_seguro, 0)), 0)::text as soma_custo_seguro,
-                        COALESCE(SUM(COALESCE(cma.mds_impostos, 0)), 0)::text as soma_impostos
+                        COALESCE(SUM(COALESCE(cma.mds_impostos, 0)), 0)::text as soma_impostos,
+                        (
+                            COALESCE(BOOL_OR(cma.tem_anomalia_custo_pontas), false)
+                            OR BOOL_OR(COALESCE(c.coleta_custo, 0) < 0 OR COALESCE(c.coleta_custo, 0) > ${LIMITE_PONTA_MINUTA})
+                        ) as tem_anomalia_custo_pontas
                     FROM manifesto_list ml
                     JOIN manifestos_filtrados mf ON mf.id_manifesto = ml.id_manifesto
                     JOIN coleta c ON c.id_coleta = ml.minuta
@@ -728,12 +798,16 @@ export const aproveitamentoRouter = createTRPCRouter({
                     tipoOperacaoDescricao = "Entrega";
                 }
 
-                // Custo conciliado 100% com o fechamento do Financeiro (custo_motorista + valor_total_km saneado < 200k + pedagio)
-                const cMotRaw = Number(r.custo_motorista) || 0;
-                const vKmRaw = Number(r.valor_total_km) || 0;
-                const pedRaw = Number(r.pedagio) || 0;
-                const vKmValido = (vKmRaw > 0 && vKmRaw < 200000) ? vKmRaw : 0;
-                const custoViagem = cMotRaw + vKmValido + pedRaw;
+                // Custo conciliado 100% com o fechamento do Financeiro e saneado contra outliers aberrantes do ERP Brudam
+                const saneamentoCusto = sanearCustoManifesto(r.custo_motorista, r.valor_total_km, r.pedagio);
+                const custoViagem = saneamentoCusto.custoViagem;
+                const temAnomaliaCustoPontas = Boolean(r.tem_anomalia_custo_pontas) || Boolean(colAgg?.tem_anomalia_custo_pontas);
+                const motivosAnomaliaCusto = [...saneamentoCusto.motivosAnomaliaCusto];
+                if (temAnomaliaCustoPontas) {
+                    motivosAnomaliaCusto.push("Custos de pontas (coleta/entrega/seguro) aberrantes nas minutas");
+                }
+                const temAnomaliaCusto = saneamentoCusto.temAnomaliaCusto || temAnomaliaCustoPontas;
+                const motivoAnomaliaCusto = motivosAnomaliaCusto.join(" • ");
 
                 const isColetaActive = !isTransferencia && temOpColeta && !temOpEntrega;
                 const isEntregaActive = !isTransferencia && temOpEntrega && !temOpColeta;
@@ -837,6 +911,9 @@ export const aproveitamentoRouter = createTRPCRouter({
                     gargalo,
                     nivelOcupacao,
                     custoViagem,
+                    custoViagemBruto: saneamentoCusto.custoViagemBruto,
+                    temAnomaliaCusto,
+                    motivoAnomaliaCusto,
                     receitaRateada,
                     receitaBrutaMinutas,
                     custoPontasRateado,
@@ -961,6 +1038,7 @@ export const aproveitamentoRouter = createTRPCRouter({
             const taxaMediaOcupacaoPeso = somaCapacidadePeso > 0 ? Math.min(100, Math.round((somaPesoCarregado / somaCapacidadePeso) * 100)) : 0;
             const taxaMediaOcupacaoCubo = somaCapacidadeCubo > 0 ? Math.min(100, Math.round((somaCuboCarregado / somaCapacidadeCubo) * 100)) : 0;
             const totalAnomaliasVolume = viagensFiltradas.filter(v => v.temAnomaliaVolume).length;
+            const totalAnomaliasCusto = viagensFiltradas.filter(v => v.temAnomaliaCusto).length;
 
             const receitaTotalRateada = viagensFiltradas.reduce((acc, v) => acc + v.receitaRateada, 0);
             const receitaLiquidaTotalRateada = viagensFiltradas.reduce((acc, v) => acc + v.receitaLiquidaRateada, 0);
@@ -1094,6 +1172,7 @@ export const aproveitamentoRouter = createTRPCRouter({
                     qtdSubutilizadas,
                     qtdPrejuizo,
                     totalAnomaliasVolume,
+                    totalAnomaliasCusto,
                     totalTransferencias: viagensFiltradas.filter(v => v.tipoOperacao === "TRANSFERENCIA").length,
                     totalColetasEntregas: viagensFiltradas.filter(v => v.tipoOperacao !== "TRANSFERENCIA").length,
                     totalColetas: viagensFiltradas.filter(v => v.tipoOperacao === "COLETA" || v.tipoOperacao === "COLETA_ENTREGA").length,
@@ -1149,10 +1228,14 @@ export const aproveitamentoRouter = createTRPCRouter({
             `, [input.idManifesto]);
 
             const mRow = manifestoRes.rows[0];
-            const cMotManif = Number(mRow?.custo_motorista) || 0;
-            const vKmManif = Number(mRow?.valor_total_km) || 0;
-            const pedManif = Number(mRow?.pedagio) || 0;
-            const custoTotalManifesto = mRow ? ((cMotManif > 0 ? cMotManif : (vKmManif <= 200000 ? vKmManif : 0)) + (pedManif <= 5000 ? pedManif : 0)) : 0;
+            const saneamentoManifestoModal = sanearCustoManifesto(
+                mRow?.custo_motorista,
+                mRow?.valor_total_km,
+                mRow?.pedagio
+            );
+            const custoTotalManifesto = mRow
+                ? ((saneamentoManifestoModal.cMotValido > 0 ? saneamentoManifestoModal.cMotValido : saneamentoManifestoModal.vKmValido) + saneamentoManifestoModal.pedValido)
+                : 0;
             const prevSaidaData = mRow?.prev_saida_data || null;
             const manifTipoId = String(mRow?.tipo_manifesto_id || "");
             const manifTransfOrigem = String(mRow?.transf_origem_id || "");
@@ -1240,7 +1323,16 @@ export const aproveitamentoRouter = createTRPCRouter({
                         SELECT 
                             tmm.minuta,
                             COUNT(DISTINCT tmm.id_manifesto) as total_manifestos_real,
-                            SUM( (COALESCE(mn.total_taxado, mn.total_peso) / GREATEST(tmm.peso_manifesto, 1)) * ((CASE WHEN tmm.custo_motorista > 0 THEN tmm.custo_motorista ELSE tmm.valor_total_km END) + tmm.pedagio) ) as soma_custo_transferencias
+                            SUM(
+                                (COALESCE(mn.total_taxado, mn.total_peso) / GREATEST(tmm.peso_manifesto, 1)) * (
+                                    (CASE
+                                        WHEN COALESCE(tmm.custo_motorista, 0) > 0 AND tmm.custo_motorista <= ${LIMITE_CUSTO_MOTORISTA} THEN tmm.custo_motorista
+                                        WHEN COALESCE(tmm.valor_total_km, 0) > 0 AND tmm.valor_total_km <= ${LIMITE_VALOR_KM} THEN tmm.valor_total_km
+                                        ELSE 0
+                                    END) +
+                                    (CASE WHEN COALESCE(tmm.pedagio, 0) > 0 AND tmm.pedagio <= ${LIMITE_PEDAGIO} THEN tmm.pedagio ELSE 0 END)
+                                )
+                            ) as soma_custo_transferencias
                         FROM todos_manifestos_minuta tmm
                         JOIN minuta mn ON mn.id_minuta = tmm.minuta
                         GROUP BY tmm.minuta
@@ -1270,10 +1362,17 @@ export const aproveitamentoRouter = createTRPCRouter({
                         END as volume_m3_original,
                         (mn.metragem_cubica > 120 OR (mn.metragem_cubica > 30 AND mn.total_peso > 50 AND (mn.metragem_cubica / GREATEST(mn.total_peso, 1)) > 0.2)) as anomalia_volume,
                         COALESCE(mn.total_nf_valor, 0)::float as total_nf_valor,
-                        COALESCE(mn.frete_total, 0)::float as frete_total,
-                        COALESCE(mn.coleta_custo, 0)::float as coleta_custo,
-                        COALESCE(mn.entrega_custo, 0)::float as entrega_custo,
-                        (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0))::float as seguro,
+                        CASE WHEN COALESCE(mn.frete_total, 0) > 0 AND mn.frete_total <= ${LIMITE_FRETE_MINUTA} THEN mn.frete_total::float ELSE 0::float END as frete_total,
+                        CASE WHEN COALESCE(mn.coleta_custo, 0) > 0 AND mn.coleta_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.coleta_custo::float ELSE 0::float END as coleta_custo,
+                        CASE WHEN COALESCE(mn.entrega_custo, 0) > 0 AND mn.entrega_custo <= ${LIMITE_PONTA_MINUTA} THEN mn.entrega_custo::float ELSE 0::float END as entrega_custo,
+                        CASE WHEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > 0 AND (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) <= ${LIMITE_PONTA_MINUTA} THEN (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0))::float ELSE 0::float END as seguro,
+                        (
+                            COALESCE(mn.coleta_custo, 0) < 0 OR COALESCE(mn.coleta_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                            OR COALESCE(mn.entrega_custo, 0) < 0 OR COALESCE(mn.entrega_custo, 0) > ${LIMITE_PONTA_MINUTA}
+                            OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) < 0 OR (COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0)) > ${LIMITE_PONTA_MINUTA}
+                            OR COALESCE(mn.frete_total, 0) < 0 OR COALESCE(mn.frete_total, 0) > ${LIMITE_FRETE_MINUTA}
+                        ) as anomalia_custo,
+                        (COALESCE(mn.coleta_custo, 0) + COALESCE(mn.entrega_custo, 0) + COALESCE(mn.seguro_rcfdc, 0) + COALESCE(mn.seguro_rctrc, 0))::float as pontas_custo_original,
                         mn.origem,
                         mn.destino,
                         mn.transf_origem::text as mn_transf_origem,
@@ -1310,7 +1409,9 @@ export const aproveitamentoRouter = createTRPCRouter({
                             ELSE 0
                         END as volume_m3,
                         GREATEST(COALESCE(c.total_nf_valor, 0), COALESCE(c.valor_total_notas, 0))::float as total_nf_valor,
-                        COALESCE(c.coleta_custo, 0)::float as coleta_custo,
+                        CASE WHEN COALESCE(c.coleta_custo, 0) > 0 AND c.coleta_custo <= ${LIMITE_PONTA_MINUTA} THEN c.coleta_custo::float ELSE 0::float END as coleta_custo,
+                        (COALESCE(c.coleta_custo, 0) < 0 OR COALESCE(c.coleta_custo, 0) > ${LIMITE_PONTA_MINUTA}) as anomalia_custo,
+                        COALESCE(c.coleta_custo, 0)::float as pontas_custo_original,
                         COALESCE(u.sigla, u.fantasia, 'COLETA') as origem_unidade
                     FROM (
                         SELECT DISTINCT ml.minuta
@@ -1364,6 +1465,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                         coleta_custo: Number(c.coleta_custo) || 0,
                         entrega_custo: 0,
                         seguro: 0,
+                        anomalia_custo: Boolean(c.anomalia_custo),
+                        pontas_custo_original: Number(c.pontas_custo_original) || 0,
                         origem: c.remetente_nome || c.origem_unidade,
                         destino: c.origem_unidade || "Base",
                         chave: null,
@@ -1393,6 +1496,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                         coleta_custo: 0,
                         entrega_custo: 0,
                         seguro: 0,
+                        anomalia_custo: false,
+                        pontas_custo_original: 0,
                         origem: c.remetente_nome || c.origem_unidade,
                         destino: c.origem_unidade || "Base",
                         chave: null,
@@ -1517,6 +1622,8 @@ export const aproveitamentoRouter = createTRPCRouter({
                     cuboM3: Number(m.volume_m3) || 0,
                     cuboM3Original: Number(m.volume_m3_original) || 0,
                     anomaliaVolume: Boolean(m.anomalia_volume),
+                    anomaliaCusto: Boolean(m.anomalia_custo),
+                    pontasCustoOriginal: Number(m.pontas_custo_original) || 0,
                     valorNf: Number(m.total_nf_valor) || 0,
                     freteTotal,
                     freteRateado: freteRateadoTrecho,
