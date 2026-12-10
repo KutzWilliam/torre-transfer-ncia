@@ -44,3 +44,7 @@ yarn-error.log*
 
 # idea files
 .idea
+
+# runtime telemetry sync state
+.truckscontrol-state.json
+.truckscontrol-state.json.tmp

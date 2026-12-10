@@ -26,6 +26,20 @@ module.exports = {
         NODE_ENV: "production",
       },
     },
+    // ── Cron: Sincronização de Telemetria (Sascar + Trucks Control) ──────────
+    // Garante coleta contínua a cada 60s (Trucks Control retém msgs por ~1-2h).
+    {
+      name: "sync-cron",
+      script: "scripts/sync-cron.mjs",
+      interpreter: "node",
+      watch: false,
+      restart_delay: 5000,
+      max_restarts: 10,
+      env: {
+        APP_URL: "http://localhost:3001",
+        NODE_ENV: "production",
+      },
+    },
     // ── Cron: Relatório Semanal de Ocorrências ───────────────────────────────
     // Envia o consolidado por gerente toda sexta-feira às 8h
     {

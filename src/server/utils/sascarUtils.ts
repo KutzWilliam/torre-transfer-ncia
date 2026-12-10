@@ -1,45 +1,68 @@
 import { Client } from 'pg';
+import { db } from '@/server/db';
 
-let sascarPlacasCache: Set<string> | null = null;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+let placasCache: Set<string> | null = null;
+let placasCacheUpdatedAt = 0;
+
+function normalizePlaca(raw: string): string {
+    return raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().substring(0, 7);
+}
 
 export async function getPlacaAtivaSascar(placaProg: string, placaMob: string, reboque: string): Promise<string> {
-    if (!process.env.TELEMETRIA_DB_URL) {
-        console.warn("TELEMETRIA_DB_URL não configurado, ignora checagem Sascar.");
-        return placaProg || placaMob;
-    }
+    const agora = Date.now();
+    if (!placasCache || agora - placasCacheUpdatedAt >= CACHE_TTL_MS) {
+        const novoSet = new Set<string>();
 
-    if (!sascarPlacasCache) {
-        let client: Client | null = null;
+        // 1. Placas definitivas na Torre (inclui veículos Trucks Control tc_* e Sascar já sincronizados)
         try {
-            client = new Client({
-                connectionString: process.env.TELEMETRIA_DB_URL,
-                connectionTimeoutMillis: 3000,
+            const veiculosTorre = await db.veiculo.findMany({
+                where: { NOT: { id: { startsWith: "temp_" } } },
+                select: { placa: true },
             });
-            await client.connect();
-            const res = await client.query('SELECT "placa" FROM veiculos_sascar WHERE "placa" IS NOT NULL');
-            sascarPlacasCache = new Set(
-                res.rows.map(r => String(r.placa).replace(/[^a-zA-Z0-9]/g, "").toUpperCase().substring(0, 7))
-            );
-            await client.end();
-        } catch (e) {
-            console.error("Erro ao conectar no banco da Sascar para cache de placas (usando placas da planilha como fallback):", e);
-            if (client) {
-                try { await client.end(); } catch { /* noop */ }
+            for (const v of veiculosTorre) {
+                const p = normalizePlaca(v.placa);
+                if (p.length === 7) novoSet.add(p);
             }
-            // Inicializa com Set vazio para evitar tentar reconectar a cada linha da planilha
-            sascarPlacasCache = new Set();
-            return placaProg || placaMob;
+        } catch (e) {
+            console.error("Erro ao consultar veículos definitivos na Torre:", e);
         }
+
+        // 2. Placas cadastradas no banco Sascar
+        if (process.env.TELEMETRIA_DB_URL) {
+            let client: Client | null = null;
+            try {
+                client = new Client({
+                    connectionString: process.env.TELEMETRIA_DB_URL,
+                    connectionTimeoutMillis: 3000,
+                });
+                await client.connect();
+                const res = await client.query('SELECT "placa" FROM veiculos_sascar WHERE "placa" IS NOT NULL');
+                for (const r of res.rows) {
+                    const p = normalizePlaca(String(r.placa));
+                    if (p.length === 7) novoSet.add(p);
+                }
+                await client.end();
+            } catch (e) {
+                console.error("Erro ao conectar no banco da Sascar para cache de placas (usando placas já em cache/Torre):", e);
+                if (client) {
+                    try { await client.end(); } catch { /* noop */ }
+                }
+            }
+        }
+
+        placasCache = novoSet;
+        placasCacheUpdatedAt = agora;
     }
 
-    const p1 = placaProg.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().substring(0, 7);
-    const p2 = placaMob.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().substring(0, 7);
-    const p3 = reboque.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().substring(0, 7);
+    const p1 = normalizePlaca(placaProg);
+    const p2 = normalizePlaca(placaMob);
+    const p3 = normalizePlaca(reboque);
 
     // Ordem de prioridade definida na regra de negócio: Mobile > Cavalo > Reboque
-    if (p2 && sascarPlacasCache.has(p2)) return p2;
-    if (p1 && sascarPlacasCache.has(p1)) return p1;
-    if (p3 && sascarPlacasCache.has(p3)) return p3;
+    if (p2 && placasCache.has(p2)) return p2;
+    if (p1 && placasCache.has(p1)) return p1;
+    if (p3 && placasCache.has(p3)) return p3;
 
     // Se nenhum existir, retorna a Placa Mobile como fallback principal, ou Programação se não houver
     return p2 || p1 || "SEMPLACA";

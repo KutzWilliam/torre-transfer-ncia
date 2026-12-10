@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { db } from "@/server/db";
 import { telemetriaDb } from "@/server/db-telemetria";
 import { processarStatusViagens } from "@/server/services/viagemService";
+import {
+    syncTrucksControl,
+    type TrucksControlSyncResult,
+} from "@/server/services/trucksControlService";
 
 let isSyncing = false;
 
@@ -101,22 +105,13 @@ export async function GET() {
             veiculosAtualizados++;
         }
 
-        // Verificar se ainda existem veículos com ID temporário (indício de sync incompleto)
-        const tempVeiculos = await db.veiculo.findMany({
-            where: { id: { startsWith: "temp_" } },
-            select: { id: true, placa: true }
-        });
-        if (tempVeiculos.length > 0) {
-            console.warn(`[SYNC] ⚠ Veículos com ID temporário (não encontrados no Sascar): ${tempVeiculos.map(v => `${v.placa}(${v.id})`).join(", ")}`);
-            tempVeiculos.forEach(v => veiculosTemporarios.push(`${v.placa}(${v.id})`));
-        }
-        if (veiculosMigrados.length > 0) console.log(`[SYNC] Migrados: ${veiculosMigrados.join(", ")}`);
-        if (veiculosCriados.length > 0) console.log(`[SYNC] Criados: ${veiculosCriados.join(", ")}`);
-
-        // 2. Obter a data do último registo na nossa base local (ignorando datas bizarramente no futuro)
+        // 2. Obter a data do último registo Sascar na base local (exclui tc_ para não avançar watermark da Sascar)
         const agoraUtc = new Date();
         const ultimaTelemetria = await db.telemetria.findFirst({
-            where: { dataHoraUtc: { lte: agoraUtc } },
+            where: {
+                dataHoraUtc: { lte: agoraUtc },
+                NOT: { veiculoId: { startsWith: "tc_" } },
+            },
             orderBy: { dataHoraUtc: 'desc' },
             select: { dataHoraUtc: true }
         });
@@ -224,10 +219,33 @@ export async function GET() {
             }
         }
 
-        // 4. Processar chegadas nas bases e atualizar status das viagens
+        // 4. Sincronizar Trucks Control (OnixSat) sem bloquear fluxo da Sascar em caso de falha
+        let trucksControlResult: TrucksControlSyncResult | null = null;
+        try {
+            trucksControlResult = await syncTrucksControl();
+            if (trucksControlResult.erros.length > 0) {
+                console.warn("[SYNC] Avisos Trucks Control:", trucksControlResult.erros.join(" | "));
+            }
+        } catch (tcErr) {
+            console.error("[SYNC] Erro não-fatal ao sincronizar Trucks Control:", tcErr);
+        }
+
+        // Verificar veículos ainda com ID temporário após ambos os syncs (Sascar + Trucks Control)
+        const tempVeiculos = await db.veiculo.findMany({
+            where: { id: { startsWith: "temp_" } },
+            select: { id: true, placa: true }
+        });
+        if (tempVeiculos.length > 0) {
+            console.warn(`[SYNC] ⚠ Veículos com ID temporário (sem vínculo Sascar/TrucksControl): ${tempVeiculos.map(v => `${v.placa}(${v.id})`).join(", ")}`);
+            tempVeiculos.forEach(v => veiculosTemporarios.push(`${v.placa}(${v.id})`));
+        }
+        if (veiculosMigrados.length > 0) console.log(`[SYNC] Migrados Sascar: ${veiculosMigrados.join(", ")}`);
+        if (veiculosCriados.length > 0) console.log(`[SYNC] Criados Sascar: ${veiculosCriados.join(", ")}`);
+
+        // 5. Processar chegadas nas bases e atualizar status das viagens
         const viagensBaixadas = await processarStatusViagens();
 
-        // 5. ⚡ Limpeza Contínua: purga telemetrias com mais de 15 dias para o banco nunca voltar a crescer descontroladamente
+        // 6. ⚡ Limpeza Contínua: purga telemetrias com mais de 15 dias para o banco nunca voltar a crescer descontroladamente
         try {
             const limite15Dias = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
             await db.telemetria.deleteMany({
@@ -244,6 +262,7 @@ export async function GET() {
             veiculos: veiculosAtualizados,
             telemetriasNovas: telemetriasInseridas,
             viagensAtualizadas: viagensBaixadas,
+            trucksControl: trucksControlResult,
             diagnostico: {
                 migrados: veiculosMigrados,
                 criados: veiculosCriados,

@@ -30,6 +30,10 @@ export const env = createEnv({
     SMTP_SECURE: z.string().optional(),
     SMTP_USER: z.string().optional(),
     SMTP_PASS: z.string().optional(),
+    // ── Integração Telemetria Trucks Control (OnixSat) ─────────
+    TRUCKSCONTROL_URL: z.string().url().optional(),
+    TRUCKSCONTROL_LOGIN: z.string().optional(),
+    TRUCKSCONTROL_SENHA: z.string().optional(),
   },
 
   client: {
@@ -56,6 +60,10 @@ export const env = createEnv({
     SMTP_SECURE: process.env.SMTP_SECURE,
     SMTP_USER: process.env.SMTP_USER,
     SMTP_PASS: process.env.SMTP_PASS,
+    // Integração Telemetria Trucks Control (OnixSat)
+    TRUCKSCONTROL_URL: process.env.TRUCKSCONTROL_URL,
+    TRUCKSCONTROL_LOGIN: process.env.TRUCKSCONTROL_LOGIN,
+    TRUCKSCONTROL_SENHA: process.env.TRUCKSCONTROL_SENHA,
   },
 
   skipValidation: !!process.env.SKIP_ENV_VALIDATION,
