@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import * as XLSX from "xlsx";
 import Link from "next/link";
 import { api } from "@/trpc/react";
+import { ModalEnvioWhatsAppViagens } from "./_components/ModalEnvioWhatsAppViagens";
 
 type UploadStatus = "idle" | "reading" | "uploading" | "success" | "warning" | "error";
 
@@ -30,6 +31,7 @@ export default function UploadViagensPage() {
     const [fileName, setFileName] = useState<string | null>(null);
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [copiado, setCopiado] = useState(false);
+    const [modalWhatsAppAberto, setModalWhatsAppAberto] = useState(false);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const logContainerRef = useRef<HTMLDivElement>(null);
@@ -319,19 +321,29 @@ export default function UploadViagensPage() {
                 </Link>
             </div>
 
-            <div className="border-b border-gray-100 pb-5 mb-6">
-                <h1 className="text-2xl font-bold text-gray-900">Integração de Viagens</h1>
-                <p className="text-sm text-gray-500 mt-1">
-                    Importe o relatório de programação diária (.xlsx, .xls ou .csv) para atualizar a grade de viagens e matriz de rotas.
-                </p>
+            <div className="border-b border-gray-100 pb-5 mb-6 flex items-start justify-between gap-4 flex-wrap">
+                <div>
+                    <h1 className="text-2xl font-bold text-gray-900">Integração de Viagens</h1>
+                    <p className="text-sm text-gray-500 mt-1">
+                        Importe o relatório de programação diária (.xlsx, .xls ou .csv) para atualizar a grade de viagens e matriz de rotas.
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    onClick={() => setModalWhatsAppAberto(true)}
+                    disabled={isProcessing}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                    <span>📲</span>
+                    Prints & WhatsApp (Em Rota)
+                </button>
             </div>
 
             {/* Caixa de Upload */}
-            <div className={`p-8 border-2 border-dashed rounded-xl transition-all ${
-                isProcessing
+            <div className={`p-8 border-2 border-dashed rounded-xl transition-all ${isProcessing
                     ? "border-blue-300 bg-blue-50/40 opacity-90 cursor-not-allowed"
                     : "border-gray-300 bg-gray-50/70 hover:border-emerald-500 hover:bg-emerald-50/20"
-            }`}>
+                }`}>
                 <div className="flex flex-col items-center justify-center text-center">
                     <div className="w-12 h-12 mb-3 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center">
                         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -344,11 +356,10 @@ export default function UploadViagensPage() {
                     </p>
                     <p className="text-xs text-gray-400 mb-4">Suporta formatos .xlsx, .xls e .csv</p>
 
-                    <label className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-all shadow-sm ${
-                        isProcessing
+                    <label className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-all shadow-sm ${isProcessing
                             ? "bg-gray-400 cursor-not-allowed"
                             : "bg-emerald-600 hover:bg-emerald-700 cursor-pointer active:scale-95"
-                    }`}>
+                        }`}>
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                         </svg>
@@ -411,7 +422,7 @@ export default function UploadViagensPage() {
                             {statusDetails && (
                                 <p className="text-sm text-emerald-700 mt-1">{statusDetails}</p>
                             )}
-                            <div className="mt-4 flex items-center gap-3">
+                            <div className="mt-4 flex items-center gap-3 flex-wrap">
                                 <Link
                                     href="/viagens"
                                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors"
@@ -421,6 +432,14 @@ export default function UploadViagensPage() {
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                                     </svg>
                                 </Link>
+                                <button
+                                    type="button"
+                                    onClick={() => setModalWhatsAppAberto(true)}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+                                >
+                                    <span>📲</span>
+                                    Enviar Prints e Mensagem (WhatsApp)
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -515,15 +534,14 @@ export default function UploadViagensPage() {
                             return (
                                 <div key={log.id} className="flex items-start gap-2.5 leading-relaxed">
                                     <span className="text-gray-500 shrink-0 select-none">[{log.timestamp}]</span>
-                                    <span className={`shrink-0 font-bold ${
-                                        log.type === "success"
+                                    <span className={`shrink-0 font-bold ${log.type === "success"
                                             ? "text-emerald-400"
                                             : log.type === "error"
-                                            ? "text-rose-400"
-                                            : log.type === "warning"
-                                            ? "text-amber-400"
-                                            : "text-blue-400"
-                                    }`}>
+                                                ? "text-rose-400"
+                                                : log.type === "warning"
+                                                    ? "text-amber-400"
+                                                    : "text-blue-400"
+                                        }`}>
                                         [{prefixo}]
                                     </span>
                                     <span className={`${corTexto} break-all`}>{log.message}</span>
@@ -532,6 +550,9 @@ export default function UploadViagensPage() {
                         })}
                     </div>
                 </div>
+            )}
+            {modalWhatsAppAberto && (
+                <ModalEnvioWhatsAppViagens onClose={() => setModalWhatsAppAberto(false)} />
             )}
         </div>
     );

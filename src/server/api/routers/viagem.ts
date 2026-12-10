@@ -6,6 +6,7 @@ import {
 import { normalizeString, normalizeCityName, chaveRota } from "@/server/utils/stringUtils";
 import { getPlacaAtivaSascar } from "@/server/utils/sascarUtils";
 import { calcularDistanciaGeocerca } from "@/server/utils/geolocalizacao";
+import { gerarRelatorioViagensAndamento } from "@/server/services/relatorioViagensAndamentoService";
 import { startOfMonth, endOfMonth, startOfWeek, endOfWeek, format, parse } from "date-fns";
 
 // Definimos o formato exato que esperamos receber do frontend (planilha convertida)
@@ -1668,6 +1669,10 @@ export const viagemRouter = createTRPCRouter({
 
             return result;
         }),
+
+    gerarInformativoWhatsApp: protectedProcedure.mutation(async ({ ctx }) => {
+        return gerarRelatorioViagensAndamento(ctx.db);
+    }),
 });
 
 
