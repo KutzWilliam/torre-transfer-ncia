@@ -503,7 +503,8 @@ export const viagemRouter = createTRPCRouter({
                 let paradaAtualIndex = 0;
                 for (let i = 0; i < paradas.length; i++) {
                     const p = paradas[i]!;
-                    if (p.dataSaidaEfetiva || (p.dataChegadaEfetiva && i === paradas.length - 1)) {
+                    const origemJaSaiu = i === 0 && (v.status === "EM_ANDAMENTO" || Boolean(v.dataInicioEfetivo));
+                    if (origemJaSaiu || p.dataSaidaEfetiva || (p.dataChegadaEfetiva && i === paradas.length - 1)) {
                         paradaAtualIndex = i + 1;
                     } else {
                         break;

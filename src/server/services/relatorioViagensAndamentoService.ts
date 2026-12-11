@@ -541,8 +541,28 @@ function renderizarPaginaPainelTV(
         // 1. # Viagem + Placa
         ctx.fillStyle = "#ffffff";
         ctx.font = "bold 16px monospace";
-        const tituloViagem = `#${v.id}${v.temOcorrencia ? " ⚠" : ""}`;
-        ctx.fillText(fitText(ctx, tituloViagem, 145), cols[0]!.x + 8, y + 27);
+        const textoId = fitText(ctx, `#${v.id}`, v.temOcorrencia ? 122 : 145);
+        ctx.fillText(textoId, cols[0]!.x + 8, y + 27);
+        if (v.temOcorrencia) {
+            const idWidth = ctx.measureText(textoId).width;
+            const badgeX = cols[0]!.x + 8 + idWidth + 12;
+            const badgeY = y + 22;
+            const badgeColor =
+                v.ocorrenciaStatus === "ABERTA"
+                    ? "#ef4444"
+                    : v.ocorrenciaStatus === "RESOLVIDA" || v.ocorrenciaStatus === "ENCERRADA"
+                      ? "#10b981"
+                      : "#f59e0b";
+            ctx.beginPath();
+            ctx.arc(badgeX, badgeY, 7, 0, Math.PI * 2);
+            ctx.fillStyle = badgeColor;
+            ctx.fill();
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "bold 11px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("!", badgeX, badgeY + 4);
+            ctx.textAlign = "left";
+        }
         ctx.fillStyle = "#94a3b8";
         ctx.font = "13px monospace";
         ctx.fillText(v.placa, cols[0]!.x + 8, y + 48);
@@ -810,11 +830,12 @@ export async function gerarRelatorioViagensAndamento(
             );
         }
 
-        // Índice da próxima parada ainda não concluída
+        // Índice da próxima parada ainda não concluída (origem i=0 já saiu pois a viagem está EM_ANDAMENTO)
         let paradaAtualIndex = 0;
         for (let i = 0; i < paradas.length; i++) {
             const p = paradas[i]!;
-            if (p.dataSaidaEfetiva || (p.dataChegadaEfetiva && i === paradas.length - 1)) {
+            const origemJaSaiu = i === 0;
+            if (origemJaSaiu || p.dataSaidaEfetiva || (p.dataChegadaEfetiva && i === paradas.length - 1)) {
                 paradaAtualIndex = i + 1;
             } else {
                 break;
