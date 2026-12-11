@@ -15,6 +15,7 @@ interface ManifestoRow {
     id_manifesto: string;
     prev_saida_data: string;
     prev_saida_hora: string | null;
+    prev_chegada_data: string | null;
     saida_efetiva_data: string | null;
     saida_efetiva_hora: string | null;
     unidade: string | null;
@@ -26,12 +27,22 @@ interface ManifestoRow {
     status_descricao: string | null;
 }
 
+export interface ResumoEntregaMinutas {
+    minutas: number;
+    volumes: number;
+}
+
 export interface ManifestoAtualResumo {
     idManifesto: number;
     origem: string | null;
     destino: string | null;
+    prevChegadaData: string | null;
     qtdMinutas: number;
     totalVolumes: number;
+    entregaAtrasada: ResumoEntregaMinutas;
+    entregaMesmoDia: ResumoEntregaMinutas;
+    entregaFutura: ResumoEntregaMinutas;
+    entregaSemPrevisao: ResumoEntregaMinutas;
     statusManifesto: string;
 }
 
@@ -163,6 +174,7 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
         idManifesto: number;
         prevSaidaData: string;
         prevSaidaHora: string | null;
+        prevChegadaData: string | null;
         saidaEfetivaData: string | null;
         saidaEfetivaHora: string | null;
         origem: string | null;
@@ -170,6 +182,10 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
         statusManifesto: string;
         qtdMinutas: number;
         totalVolumes: number;
+        entregaAtrasada: ResumoEntregaMinutas;
+        entregaMesmoDia: ResumoEntregaMinutas;
+        entregaFutura: ResumoEntregaMinutas;
+        entregaSemPrevisao: ResumoEntregaMinutas;
     }>>;
     aviso: string | null;
 }> {
@@ -177,6 +193,7 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
         idManifesto: number;
         prevSaidaData: string;
         prevSaidaHora: string | null;
+        prevChegadaData: string | null;
         saidaEfetivaData: string | null;
         saidaEfetivaHora: string | null;
         origem: string | null;
@@ -184,6 +201,10 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
         statusManifesto: string;
         qtdMinutas: number;
         totalVolumes: number;
+        entregaAtrasada: ResumoEntregaMinutas;
+        entregaMesmoDia: ResumoEntregaMinutas;
+        entregaFutura: ResumoEntregaMinutas;
+        entregaSemPrevisao: ResumoEntregaMinutas;
     }>>();
 
     const todasVariantes = Array.from(new Set(placas.flatMap(gerarVariantesPlaca)));
@@ -201,6 +222,11 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
                 m.id_manifesto::text                                      AS id_manifesto,
                 LEFT(m.prev_saida_data::text, 10)                         AS prev_saida_data,
                 m.prev_saida_hora::text                                   AS prev_saida_hora,
+                CASE
+                    WHEN m.prev_chegada_data IS NOT NULL AND m.prev_chegada_data::text NOT LIKE '0000%'
+                        THEN LEFT(m.prev_chegada_data::text, 10)
+                    ELSE NULL
+                END                                                       AS prev_chegada_data,
                 LEFT(m.saida_efetiva_data::text, 10)                      AS saida_efetiva_data,
                 m.saida_efetiva_hora::text                                AS saida_efetiva_hora,
                 COALESCE(u.fantasia,  m.base::text)                       AS unidade,
@@ -248,16 +274,70 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
             id_manifesto: string;
             qtd_minutas: string;
             total_volumes: string;
+            minutas_atrasadas: string;
+            volumes_atrasados: string;
+            minutas_mesmo_dia: string;
+            volumes_mesmo_dia: string;
+            minutas_futuras: string;
+            volumes_futuros: string;
+            minutas_sem_prev: string;
+            volumes_sem_prev: string;
         }>(`
             SELECT
-                x.id_manifesto::text                         AS id_manifesto,
-                COUNT(*)::text                               AS qtd_minutas,
-                COALESCE(SUM(mn.total_volumes), 0)::text     AS total_volumes
+                x.id_manifesto::text                                      AS id_manifesto,
+                COUNT(*)::text                                            AS qtd_minutas,
+                COALESCE(SUM(mn.total_volumes), 0)::text                  AS total_volumes,
+                COUNT(*) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) < ref.ref_data
+                )::text                                                   AS minutas_atrasadas,
+                COALESCE(SUM(mn.total_volumes) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) < ref.ref_data
+                ), 0)::text                                               AS volumes_atrasados,
+                COUNT(*) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) = ref.ref_data
+                )::text                                                   AS minutas_mesmo_dia,
+                COALESCE(SUM(mn.total_volumes) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) = ref.ref_data
+                ), 0)::text                                               AS volumes_mesmo_dia,
+                COUNT(*) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) > ref.ref_data
+                )::text                                                   AS minutas_futuras,
+                COALESCE(SUM(mn.total_volumes) FILTER (
+                    WHERE mn.prev_entrega IS NOT NULL
+                      AND mn.prev_entrega::text NOT LIKE '0000%'
+                      AND LEFT(mn.prev_entrega::text, 10) > ref.ref_data
+                ), 0)::text                                               AS volumes_futuros,
+                COUNT(*) FILTER (
+                    WHERE mn.prev_entrega IS NULL
+                       OR mn.prev_entrega::text LIKE '0000%'
+                )::text                                                   AS minutas_sem_prev,
+                COALESCE(SUM(mn.total_volumes) FILTER (
+                    WHERE mn.prev_entrega IS NULL
+                       OR mn.prev_entrega::text LIKE '0000%'
+                ), 0)::text                                               AS volumes_sem_prev
             FROM (
                 SELECT DISTINCT ml.id_manifesto, ml.minuta
                 FROM manifesto_list ml
                 WHERE ml.id_manifesto = ANY($1::bigint[])
             ) x
+            JOIN manifesto m ON m.id_manifesto = x.id_manifesto
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(
+                    CASE WHEN m.prev_chegada_data IS NOT NULL AND m.prev_chegada_data::text NOT LIKE '0000%' THEN LEFT(m.prev_chegada_data::text, 10) END,
+                    CASE WHEN m.prev_saida_data IS NOT NULL AND m.prev_saida_data::text NOT LIKE '0000%' THEN LEFT(m.prev_saida_data::text, 10) END,
+                    TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD')
+                ) AS ref_data
+            ) ref
             LEFT JOIN minuta mn ON mn.id_minuta = x.minuta
             GROUP BY x.id_manifesto
         `, [idsManifesto]);
@@ -273,6 +353,7 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
                 idManifesto: parseInt(row.id_manifesto, 10),
                 prevSaidaData: row.prev_saida_data,
                 prevSaidaHora: row.prev_saida_hora ?? null,
+                prevChegadaData: row.prev_chegada_data ?? null,
                 saidaEfetivaData: row.saida_efetiva_data ?? null,
                 saidaEfetivaHora: row.saida_efetiva_hora ?? null,
                 origem: row.origem ?? null,
@@ -280,6 +361,22 @@ async function buscarManifestosEmAbertoPorPlacas(placas: string[]): Promise<{
                 statusManifesto: row.status_descricao ?? "Em aberto",
                 qtdMinutas: mv ? parseInt(mv.qtd_minutas, 10) : 0,
                 totalVolumes: mv ? parseInt(mv.total_volumes, 10) : 0,
+                entregaAtrasada: {
+                    minutas: mv ? parseInt(mv.minutas_atrasadas, 10) : 0,
+                    volumes: mv ? parseInt(mv.volumes_atrasados, 10) : 0,
+                },
+                entregaMesmoDia: {
+                    minutas: mv ? parseInt(mv.minutas_mesmo_dia, 10) : 0,
+                    volumes: mv ? parseInt(mv.volumes_mesmo_dia, 10) : 0,
+                },
+                entregaFutura: {
+                    minutas: mv ? parseInt(mv.minutas_futuras, 10) : 0,
+                    volumes: mv ? parseInt(mv.volumes_futuros, 10) : 0,
+                },
+                entregaSemPrevisao: {
+                    minutas: mv ? parseInt(mv.minutas_sem_prev, 10) : 0,
+                    volumes: mv ? parseInt(mv.volumes_sem_prev, 10) : 0,
+                },
             });
             porPlaca.set(placaKey, lista);
         }
@@ -299,6 +396,7 @@ function selecionarManifestoAtual(
         idManifesto: number;
         prevSaidaData: string;
         prevSaidaHora: string | null;
+        prevChegadaData: string | null;
         saidaEfetivaData: string | null;
         saidaEfetivaHora: string | null;
         origem: string | null;
@@ -306,6 +404,10 @@ function selecionarManifestoAtual(
         statusManifesto: string;
         qtdMinutas: number;
         totalVolumes: number;
+        entregaAtrasada: ResumoEntregaMinutas;
+        entregaMesmoDia: ResumoEntregaMinutas;
+        entregaFutura: ResumoEntregaMinutas;
+        entregaSemPrevisao: ResumoEntregaMinutas;
     }>,
     viagem: {
         rotaDescricao: string;
@@ -365,8 +467,13 @@ function selecionarManifestoAtual(
         idManifesto: escolhido.idManifesto,
         origem: escolhido.origem,
         destino: escolhido.destino,
+        prevChegadaData: escolhido.prevChegadaData,
         qtdMinutas: escolhido.qtdMinutas,
         totalVolumes: escolhido.totalVolumes,
+        entregaAtrasada: escolhido.entregaAtrasada,
+        entregaMesmoDia: escolhido.entregaMesmoDia,
+        entregaFutura: escolhido.entregaFutura,
+        entregaSemPrevisao: escolhido.entregaSemPrevisao,
         statusManifesto: escolhido.statusManifesto,
     };
 }
@@ -715,10 +822,32 @@ function formatarBlocoViagemWhatsApp(v: ViagemAndamentoCalculada, agora: Date): 
     linhas.push(`🛣️ *Rota:* ${v.origemCidade} → ${v.destinoCidade}`);
 
     if (v.manifestoAtual) {
-        const destMan = v.manifestoAtual.destino ?? v.proximaParadaNome;
+        const man = v.manifestoAtual;
+        const destMan = man.destino ?? v.proximaParadaNome;
+        const fmtQtdMinutas = (n: number) => `${n} ${n === 1 ? "minuta" : "minutas"}`;
         linhas.push(
-            `📦 *Manifesto:* #${v.manifestoAtual.idManifesto} | *Próx. Destino:* ${destMan} | *Volumes:* ${v.manifestoAtual.totalVolumes} vol. (${v.manifestoAtual.qtdMinutas} min.)`
+            `📦 *Manifesto:* #${man.idManifesto} | *Próx. Destino:* ${destMan} | *Volumes:* ${man.totalVolumes} vol. (${fmtQtdMinutas(man.qtdMinutas)})`
         );
+        if (man.qtdMinutas > 0) {
+            const dataChegadaManLabel =
+                man.prevChegadaData && man.prevChegadaData.length === 10
+                    ? ` (${man.prevChegadaData.slice(8, 10)}/${man.prevChegadaData.slice(5, 7)})`
+                    : "";
+            linhas.push(
+                `  • 🔴 Prev. Atrasada: ${fmtQtdMinutas(man.entregaAtrasada.minutas)} (${man.entregaAtrasada.volumes} vol.)`
+            );
+            linhas.push(
+                `  • 🟡 Mesmo Dia${dataChegadaManLabel}: ${fmtQtdMinutas(man.entregaMesmoDia.minutas)} (${man.entregaMesmoDia.volumes} vol.)`
+            );
+            linhas.push(
+                `  • 🟢 Entrega Futura: ${fmtQtdMinutas(man.entregaFutura.minutas)} (${man.entregaFutura.volumes} vol.)`
+            );
+            if (man.entregaSemPrevisao.minutas > 0) {
+                linhas.push(
+                    `  • ⚪ Sem prev. entrega: ${fmtQtdMinutas(man.entregaSemPrevisao.minutas)} (${man.entregaSemPrevisao.volumes} vol.)`
+                );
+            }
+        }
     } else {
         linhas.push(
             `📦 *Manifesto:* Nenhum manifesto em aberto localizado | *Próx. Destino:* ${v.proximaParadaNome}`
